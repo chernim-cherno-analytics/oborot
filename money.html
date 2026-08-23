@@ -220,9 +220,10 @@ async function loadAll(){
     if(stock<=0) continue;
     const cost=(CP[base]||{}).cost||0;
     const t=T[base]||{};
-    const dis=t.dis||0, nr=t.nr||0, nq=t.nq||0;
-    const turn=dis>0?nr/dis:0;
-    const dsq=dis>0?nq/dis:0;
+    // Ревизия 23.08: turn/темп — по продажам дней «в стоке» (nris/nqis)
+    const dis=t.dis||0, nr=t.nr||0;
+    const turn=dis>0?((t.nris!=null)?t.nris:nr)/dis:0;
+    const dsq=dis>0?((t.nqis!=null)?t.nqis:(t.nq||0))/dis:0;
     const supply=dsq>0?Math.round(stock/dsq):null;
     ITEMS.push({base,cat,stock,cost,frozen:stock*cost,turn,nr,supply,
       archived:hidden.has(base), kl:klass(turn,nr)});

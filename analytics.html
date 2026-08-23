@@ -215,18 +215,14 @@
 
 <script>
 let allDates=[], stockData={}, SKUS={}, hiddenItems=new Set();
-let DW={};
-// Вес даты в календарных днях (аудит 18.08): до ~07.2025 история недельная
-// (понедельники) — «+1 за дату» занижал дни в стоке старых позиций до ~7 раз.
-function buildDW(dates){
-  const w={};
-  for(let i=0;i<dates.length;i++){
-    if(i+1<dates.length){
-      const g=Math.round((new Date(dates[i+1])-new Date(dates[i]))/86400000);
-      w[dates[i]]=Math.min(Math.max(g,1),7);
-    } else w[dates[i]]=1;
-  }
-  return w;
+// Ревизия 23.08: dis/nris/nqis приходят готовыми из /api/turnover-data
+// (окно 2 года, счёт по датам сетки, числитель выровнен со днями «в стоке»).
+// Локальный пересчёт — только фолбэк, без календарных весов.
+let W_CUTOFF="";
+function localDis(dm){
+  let dis=0,prev=0;
+  for(const d of allDates){const s=dm[d]!==undefined?dm[d]:prev;if(s>=3&&d>=W_CUTOFF)dis++;prev=s;}
+  return dis;
 }
 
 let STORES=[], BYSTORE={}, hasStores=false;
@@ -315,8 +311,10 @@ async function loadAll(){
       fetch("/api/adjustments?project_id="+ORD_PID)
     ]);
     const a=await aRes.json(), t=await tRes.json();
-    allDates=a.dates||[]; DW=buildDW(allDates); stockData=a.stock||{};
+    allDates=a.dates||[]; stockData=a.stock||{};
     if(t&&t.skus) SKUS=t.skus;
+    const wd=(t&&t.window_days)||730;
+    W_CUTOFF=new Date(Date.now()-wd*864e5).toISOString().slice(0,10);
     try{ hiddenItems=new Set(await hRes.json()); }catch(e){}
     try{
       const o=await oRes.json();
@@ -359,13 +357,12 @@ function compute(){
     if(!cat) continue;
     const dm=stockData[base]||{};
     const sk=SKUS[base]||{nq:0,nr:0};
-    let dis=0,prev=0;
-    for(const d of allDates){const s=dm[d]!==undefined?dm[d]:prev;if(s>=3)dis+=(DW[d]||1);prev=s;}
-    const turn=dis>0?(sk.nr||0)/dis:0;
+    const dis=(sk.dis!=null)?sk.dis:localDis(dm);
+    const turn=dis>0?((sk.nris!=null)?sk.nris:(sk.nr||0))/dis:0;
     // остаток = значение на ПОСЛЕДНЮЮ дату снапшота; отсутствие строки = 0 (распродано).
     // Раньше брался «последний записанный» — у распроданных вечно висел фантомный положительный остаток.
     const cs=(allDates.length&&dm[allDates[allDates.length-1]]!==undefined)?dm[allDates[allDates.length-1]]:0;
-    const dsq=dis>0?(sk.nq||0)/dis:0;
+    const dsq=dis>0?((sk.nqis!=null)?sk.nqis:(sk.nq||0))/dis:0;
     const sup=dsq>0?Math.round(cs/dsq):null;
     const zat=sup!==null?Math.round(sup/90*100):null;
     const needed=Math.round(dsq*90);

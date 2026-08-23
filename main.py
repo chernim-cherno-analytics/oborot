@@ -204,34 +204,9 @@ def build_analytics_data(conn):
         stock[base][r["date"]] = stock[base].get(r["date"], 0) + r["qty"]
     return {"dates": dates, "stock": stock}
 
-def build_turnover_data(analytics_data):
-    """Pre-compute dis/cs/sea_days from analytics data. Called once on upload."""
-    from datetime import date as _dt, timedelta
-    dates = analytics_data.get("dates", [])
-    stock = analytics_data.get("stock", {})
-    if not dates:
-        return {"dates": [], "skus": {}}
-    cutoff = (_dt.today() - timedelta(days=365)).isoformat()
-    recent = [d for d in dates if d >= cutoff]
-    latest = dates[-1]
-    def season(d):
-        m = int(d[5:7])
-        if m == 12 or m <= 2: return "winter"
-        if m <= 5: return "spring"
-        if m <= 8: return "summer"
-        return "autumn"
-    skus = {}
-    for base, dm in stock.items():
-        dis = 0; prev = 0
-        sea = {"winter": 0, "spring": 0, "summer": 0, "autumn": 0}
-        for d in recent:
-            q = dm.get(d, prev)
-            if q >= 3:
-                dis += 1
-                sea[season(d)] += 1
-            prev = q
-        skus[base] = {"dis": dis, "cs": int(dm.get(latest, 0)), "sea_days": sea}
-    return {"dates": dates, "skus": skus}
+# Окно оборачиваемости (ревизия 23.08): последние 2 года. Всё старше —
+# неактуально для ассортимента и только искажало цифры (дни без числителя).
+TURNOVER_WINDOW_DAYS = int(os.environ.get("TURNOVER_WINDOW_DAYS", "730"))
 
 # Блокировка пересборки кэшей: rebuild вызывается из 5 мест (оба sync-эндпоинта,
 # /api/upload, ручной rebuild, ночной синк APScheduler), которые могут работать
@@ -261,8 +236,6 @@ def _rebuild_analytics_json_inner(conn):
         return
 
     os.makedirs("/data", exist_ok=True)
-    cutoff = (_dt.today() - timedelta(days=365)).isoformat()
-    recent = [d for d in dates if d >= cutoff]
     latest = dates[-1]
 
     def season(d):
@@ -278,79 +251,34 @@ def _rebuild_analytics_json_inner(conn):
     skus_turnover = {}  # compact: {base: {dis,cs,sea_days}}
     dates_json = json.dumps(dates, ensure_ascii=False)
 
-    # Load sales data for all SKUs
+    # Продажи: одна выборка нетто по (SKU, дата) — из неё считаются окно,
+    # сезоны и раскладка по интервалам сетки. Отдельных all-time сумм больше
+    # нет: ВСЕ метрики оборачиваемости считаются в окне TURNOVER_WINDOW_DAYS
+    # (ревизия 23.08 — раньше числитель брался за всю историю sales_data,
+    # а знаменатель за всю историю снапшотов, и окна не совпадали).
     sales_rows = conn.execute(
-        "SELECT sku_name, SUM(CASE WHEN doc_type='sale' THEN qty ELSE -qty END) as nq, "
-        "SUM(CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) as nr, "
-        "SUM(CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) / NULLIF(SUM(CASE WHEN doc_type='sale' THEN qty ELSE -qty END),0) as ap "
-        "FROM sales_data GROUP BY sku_name"
-    ).fetchall()
-    sales_by_sku = {r["sku_name"]: {"nq": r["nq"] or 0, "nr": r["nr"] or 0, "ap": r["ap"] or 0} for r in sales_rows}
-
-    # Load seasonal sales data
-    sea_rows = conn.execute(
-        "SELECT sku_name, "
-        "SUM(CASE WHEN CAST(substr(date,6,2) AS INT) IN (12,1,2) THEN (CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) ELSE 0 END) as winter, "
-        "SUM(CASE WHEN CAST(substr(date,6,2) AS INT) BETWEEN 3 AND 5 THEN (CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) ELSE 0 END) as spring, "
-        "SUM(CASE WHEN CAST(substr(date,6,2) AS INT) BETWEEN 6 AND 8 THEN (CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) ELSE 0 END) as summer, "
-        "SUM(CASE WHEN CAST(substr(date,6,2) AS INT) BETWEEN 9 AND 11 THEN (CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) ELSE 0 END) as autumn "
-        "FROM sales_data GROUP BY sku_name"
-    ).fetchall()
-    sea_by_sku = {r["sku_name"]: {"winter": r["winter"] or 0, "spring": r["spring"] or 0,
-                                   "summer": r["summer"] or 0, "autumn": r["autumn"] or 0} for r in sea_rows}
-
-    # Build chart data (weekly revenue)
-    chart_rows = conn.execute(
-        "SELECT sku_name, date, SUM(CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) as rev "
+        "SELECT sku_name, date, "
+        "SUM(CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END) as rev, "
+        "SUM(CASE WHEN doc_type='sale' THEN qty ELSE -qty END) as q "
         "FROM sales_data GROUP BY sku_name, date"
     ).fetchall()
-    chart_by_sku = {}
-    for r in chart_rows:
-        chart_by_sku.setdefault(r["sku_name"], {})[r["date"]] = r["rev"]
+    sd_by_sku = {}   # sku_name -> {date: [нетто-выручка, нетто-шт]}
+    for r in sales_rows:
+        sd_by_sku.setdefault(r["sku_name"], {})[r["date"]] = [r["rev"] or 0.0, r["q"] or 0.0]
+    sd_by_base = {}  # база (без размера, с алиасами) -> {date: [выручка, шт]}
+    for sku_name, dmap in sd_by_sku.items():
+        tgt = sd_by_base.setdefault(_canon_name(sku_name), {})
+        for d, vq in dmap.items():
+            cur = tgt.setdefault(d, [0.0, 0.0])
+            cur[0] += vq[0]; cur[1] += vq[1]
 
-    # Pre-aggregate sales by base name (stripping size suffixes)
-    sales_by_base = {}
-    sea_by_base = {}
-    chart_by_base = {}
-    for sku_name, s in sales_by_sku.items():
-        base = _canon_name(sku_name)
-        if base not in sales_by_base:
-            sales_by_base[base] = {"nq": 0, "nr": 0}
-        sales_by_base[base]["nq"] += s["nq"]
-        sales_by_base[base]["nr"] += s["nr"]
-    for base in sales_by_base:
-        nq = sales_by_base[base]["nq"]
-        nr = sales_by_base[base]["nr"]
-        sales_by_base[base]["ap"] = nr / nq if nq > 0 else 0
+    w_cutoff = (_dt.today() - timedelta(days=TURNOVER_WINDOW_DAYS)).isoformat()
 
-    for sku_name, sea in sea_by_sku.items():
-        base = _canon_name(sku_name)
-        if base not in sea_by_base:
-            sea_by_base[base] = {"winter":0,"spring":0,"summer":0,"autumn":0}
-        for s in ("winter","spring","summer","autumn"):
-            sea_by_base[base][s] += sea[s]
-
-    for sku_name, chart_map in chart_by_sku.items():
-        base = _canon_name(sku_name)
-        if base not in chart_by_base:
-            chart_by_base[base] = {}
-        for d, v in chart_map.items():
-            chart_by_base[base][d] = chart_by_base[base].get(d, 0) + v
-
-    def get_sales(base_name):
-        """Aggregate sales for a base SKU."""
-        s = sales_by_base.get(base_name, {"nq":0,"nr":0,"ap":0})
-        sea = sea_by_base.get(base_name, {"winter":0,"spring":0,"summer":0,"autumn":0})
-        chart = _bucketize(chart_by_base.get(base_name, {}))
-        return s["nq"], s["nr"], s["ap"], sea, chart
-
-    # Веса дат в КАЛЕНДАРНЫХ ДНЯХ (аудит 18.08): история до ~07.2025 хранится
-    # недельной сеткой (понедельники), дальше — ежедневно. Раньше dis
-    # инкрементировался на 1 за КАЖДУЮ ДАТУ сетки — у старых позиций «дни в
-    # стоке» занижались до ~7 раз, а оборачиваемость (nr/dis) настолько же
-    # завышалась относительно свежих позиций. Теперь дата весит столько дней,
-    # сколько она покрывает (до следующей даты сетки), с потолком 7 — дыры
-    # в данных длиннее недели не раздувают dis.
+    # Длина интервала каждой даты сетки (до следующей даты, потолок 7 дней).
+    # Используется ТОЛЬКО для раскладки продаж по интервалам (_chart_bucket):
+    # продажи «дыры» длиннее недели после даты сетки никуда не попадают.
+    # В dis интервалы НЕ входят (ревизия 23.08): счёт вернулся к «одна дата
+    # сетки в стоке = один день» — без календарных весов 18.08.
     from datetime import date as _date_cls
     _dw = []
     for _i, _d in enumerate(dates):
@@ -362,7 +290,6 @@ def _rebuild_analytics_json_inner(conn):
             _dw.append(min(max(_g, 1), 7))
         else:
             _dw.append(1)
-    date_weight = dict(zip(dates, _dw))
 
     # График оборачиваемости (фикс 21.08): выручку раскладываем по ИНТЕРВАЛАМ
     # сетки — продажи за [dates[i], dates[i] + weight_i) попадают в chart[i].
@@ -393,6 +320,44 @@ def _rebuild_analytics_json_inner(conn):
                 out[i] += v
         return out
 
+    def _turnover_metrics(stock_dm, sales_dmap):
+        """Метрики оборачиваемости одной строки (базы или размера).
+
+        Формула (ревизия 23.08):
+          * окно — последние TURNOVER_WINDOW_DAYS дней (2 года);
+          * «в стоке» = остаток строки >= 3 на дату сетки (порог по агрегату
+            строки; для базы — сумма размеров и складов);
+          * dis — ЧИСЛО ДАТ СЕТКИ в стоке, день за днём, без календарных
+            весов (весовка 18.08 отменена);
+          * nris/nqis — нетто-продажи ТОЛЬКО из интервалов дат «в стоке»
+            того же окна. Оборачиваемость = nris/dis: числитель и
+            знаменатель покрывают одни и те же дни;
+          * nr/nq/ap — нетто-итоги за всё окно (справочно, колонка
+            «выручка»); в оборачиваемости НЕ участвуют.
+        prev тянется с самого начала истории, чтобы вход в окно начинался
+        с последнего известного остатка, а не с нуля.
+        """
+        dis = 0; prev = 0
+        sea_days = {"winter": 0, "spring": 0, "summer": 0, "autumn": 0}
+        instock = set()
+        for i, d in enumerate(dates):
+            q = stock_dm.get(d, prev)  # нет строки на дату — переносим прошлое значение
+            if q >= 3 and d >= w_cutoff:
+                dis += 1; sea_days[season(d)] += 1; instock.add(i)
+            prev = q
+        nr = nq = nris = nqis = 0.0
+        sea = {"winter": 0, "spring": 0, "summer": 0, "autumn": 0}
+        for d, (v, q) in sales_dmap.items():
+            if d >= w_cutoff:
+                nr += v; nq += q; sea[season(d)] += v
+            i = _chart_bucket(d)
+            if i is not None and i in instock:  # instock содержит только окно
+                nris += v; nqis += q
+        ap = nr / nq if nq > 0 else 0
+        chart = _bucketize({d: vq[0] for d, vq in sales_dmap.items()})
+        return {"dis": dis, "sea_days": sea_days, "nq": nq, "nr": nr, "ap": ap,
+                "nris": nris, "nqis": nqis, "sea": sea, "chart": chart}
+
     # Get all SKU names first (to iterate base by base)
     sku_names = [r[0] for r in conn.execute(
         "SELECT DISTINCT sku_name FROM stock_snapshots ORDER BY sku_name").fetchall()]
@@ -422,19 +387,11 @@ def _rebuild_analytics_json_inner(conn):
             af.write(json.dumps(base, ensure_ascii=False))
             af.write(":")
             af.write(json.dumps(dm, ensure_ascii=False, separators=(",", ":")))
-            # Turnover stats on the aggregate — use ALL dates (sales cover all time)
-            dis = 0; prev = 0
-            sea = {"winter":0,"spring":0,"summer":0,"autumn":0}
-            for d in dates:
-                q = dm.get(d, prev)
-                if q >= 3:
-                    w = date_weight.get(d, 1)
-                    dis += w; sea[season(d)] += w
-                prev = q
-            nq, nr, ap, sea_rev, chart = get_sales(base)
-            skus_turnover[base] = {"dis": dis, "cs": int(dm.get(latest, 0)), "sea_days": sea,
-                                    "nq": nq, "nr": nr, "ap": ap,
-                                    "sea": sea_rev, "chart": chart}
+            # Оборачиваемость базы: окно 2 года, счёт по датам сетки,
+            # числитель выровнен со днями «в стоке» (см. _turnover_metrics)
+            m = _turnover_metrics(dm, sd_by_base.get(base, {}))
+            m["cs"] = int(dm.get(latest, 0))
+            skus_turnover[base] = m
         # Write per-size keys only where sku_name has a size suffix
         # Use canonical name (футболка instead of майка) for the output key
         written_sizes = {}  # canonical_sku -> aggregated dm (handles майка+футболка same size)
@@ -455,42 +412,47 @@ def _rebuild_analytics_json_inner(conn):
             af.write(json.dumps(canonical_sku, ensure_ascii=False))
             af.write(":")
             af.write(json.dumps(dm, ensure_ascii=False, separators=(",", ":")))
-            # Turnover stats for this size (aggregate across aliases)
-            sz_s = {"nq": 0, "nr": 0, "ap": 0}
-            sz_sea = {"winter": 0, "spring": 0, "summer": 0, "autumn": 0}
-            sz_chart_map = {}
-            # Pull stats from all sku_names that map to this canonical_sku
-            base_of_canon = _strip_size(canonical_sku)
-            size_suffix_of_canon = canonical_sku[len(base_of_canon):]
+            # Продажи размера: суммируем все исходные имена (алиасы),
+            # мапящиеся в этот канонический размер
+            sz_sales = {}
             for orig_sku in sku_data:
                 if _canon_name(orig_sku) + orig_sku[len(_strip_size(orig_sku)):] == canonical_sku or orig_sku == canonical_sku:
-                    s = sales_by_sku.get(orig_sku, {"nq": 0, "nr": 0, "ap": 0})
-                    sz_s["nq"] += s["nq"]; sz_s["nr"] += s["nr"]
-                    sea = sea_by_sku.get(orig_sku, {"winter": 0, "spring": 0, "summer": 0, "autumn": 0})
-                    for k in sea: sz_sea[k] += sea[k]
-                    for d, v in chart_by_sku.get(orig_sku, {}).items():
-                        sz_chart_map[d] = sz_chart_map.get(d, 0) + v
-            sz_s["ap"] = sz_s["nr"] / sz_s["nq"] if sz_s["nq"] > 0 else 0
-            sz_chart = _bucketize(sz_chart_map)
-            sz_dis = 0; sz_prev = 0
-            for d in dates:
-                q = dm.get(d, sz_prev)
-                if q >= 3: sz_dis += date_weight.get(d, 1)
-                sz_prev = q
-            skus_turnover[canonical_sku] = {
-                "dis": sz_dis, "cs": int(dm.get(latest, 0)),
-                "nq": sz_s["nq"], "nr": sz_s["nr"], "ap": sz_s["ap"],
-                "sea": sz_sea, "chart": sz_chart
-            }
+                    for d, vq in sd_by_sku.get(orig_sku, {}).items():
+                        cur = sz_sales.setdefault(d, [0.0, 0.0])
+                        cur[0] += vq[0]; cur[1] += vq[1]
+            m = _turnover_metrics(dm, sz_sales)
+            m["cs"] = int(dm.get(latest, 0))
+            del m["sea_days"]  # размерным строкам сезонные дни не нужны (как и раньше)
+            skus_turnover[canonical_sku] = m
         af.write("}}")
     os.replace(atmp, ANALYTICS_JSON_PATH)
 
-    # Write turnover cache. "dwv" — версия формата кэша: 2 = dis в календарных
-    # днях (аудит 18.08), 3 = chart разложен по интервалам сетки (фикс 21.08).
+    # Диагностика «потерянных продаж» (23.08): базы, у которых есть продажи в
+    # окне, но НЕТ ни одной строки остатков — имя в документах МойСклада не
+    # совпало с именем в отчёте остатков (пробелы, ё, кавычки, переименование).
+    # Такая вещь на /turnover выглядит «без продаж» и падает в хвост, хотя
+    # продаётся. Смотреть: /api/turnover-data → поле "orphans".
+    orphans = {}
+    for b, dmap in sd_by_base.items():
+        if b in base_agg:
+            continue
+        onr = sum(vq[0] for d, vq in dmap.items() if d >= w_cutoff)
+        onq = sum(vq[1] for d, vq in dmap.items() if d >= w_cutoff)
+        if onr > 0 or onq > 0:
+            orphans[b] = {"nr": round(onr, 2), "nq": round(onq, 1)}
+    orphans = dict(sorted(orphans.items(), key=lambda kv: -kv[1]["nr"])[:100])
+
+    # Write turnover cache. "dwv" — версия формулы/формата кэша:
+    #   2 = dis в календарных днях (аудит 18.08, отменено),
+    #   3 = chart по интервалам сетки (21.08),
+    #   4 = ревизия 23.08: окно 2 года, dis по датам сетки (день за днём),
+    #       числитель turn выровнен со днями «в стоке» (nris/nqis), orphans.
     # Валидация /api/turnover-data выбрасывает кэши со старой меткой, чтобы
     # после деплоя не отдавался старый файл.
     with open(ttmp, "w", encoding="utf-8") as tf:
-        tf.write('{"dwv":3,"dates":'); tf.write(dates_json)
+        tf.write('{"dwv":4,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
+        tf.write(dates_json)
+        tf.write(',"orphans":'); tf.write(json.dumps(orphans, ensure_ascii=False, separators=(",", ":")))
         tf.write(',"skus":'); tf.write(json.dumps(skus_turnover, ensure_ascii=False, separators=(",", ":")))
         tf.write("}")
     os.replace(ttmp, TURNOVER_JSON_PATH)
@@ -1324,8 +1286,9 @@ def get_turnover_data():
                     _sample = _j.load(_f)
                 _skus = _sample.get("skus", {})
                 _first = next(iter(_skus.values()), {}) if _skus else {}
-                _turnover_valid["ok"] = (_sample.get("dwv") == 3) and not (
-                    _skus and ("dis" not in _first or "nq" not in _first))
+                _turnover_valid["ok"] = (_sample.get("dwv") == 4) and not (
+                    _skus and ("dis" not in _first or "nq" not in _first
+                               or "nris" not in _first))
                 _turnover_valid["mtime"] = _mtime
                 del _sample, _skus, _first
             if _turnover_valid["ok"]:
@@ -1334,9 +1297,8 @@ def get_turnover_data():
             _turnover_valid["mtime"] = None
         except Exception:
             pass
-    # Кэш отсутствует/деградирован — полная пересборка из БД (пишет оба кэша со всеми
-    # полями, включая nq/nr). Упрощённый фолбэк build_turnover_data больше не используется:
-    # он не содержал продаж и считал dis по другому окну (365 дн вместо всей истории).
+    # Кэш отсутствует/деградирован — полная пересборка из БД (пишет оба кэша
+    # со всеми полями, включая nq/nr/nris/nqis).
     conn = get_db()
     rebuild_analytics_json(conn)
     conn.close()

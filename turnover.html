@@ -356,10 +356,12 @@ const CAT_ORDER = ["Верхняя одежда","Костюмы","Брюки","
 const SEASON_DAYS = {winter:90,spring:92,summer:92,autumn:91};
 
 let stockData = {}, allDates = [], hiddenItems = new Set(), currentCat = "Верхняя одежда", computed = {};
-// Вес даты в КАЛЕНДАРНЫХ ДНЯХ (аудит 18.08): история до ~07.2025 — недельная
-// сетка (понедельники), дальше ежедневная. Считать «+1 за дату» занижало дни
-// в стоке старых позиций до ~7 раз и завышало их оборачиваемость. Вес =
-// интервал до следующей даты, потолок 7 (дыры данных не раздувают dis).
+// Ревизия 23.08: dis и turn приходят ГОТОВЫМИ из /api/turnover-data (окно
+// 2 года, счёт по датам сетки день за днём, числитель turn — только продажи
+// дней «в стоке»: nris/nqis). Календарная весовка 18.08 отменена.
+// DW (интервал даты сетки до следующей, потолок 7) остаётся ТОЛЬКО для
+// графика — chart[i] содержит выручку за весь интервал даты i.
+let W_CUTOFF = "";  // начало окна оборачиваемости (из window_days кэша)
 let DW = {};
 function buildDW(dates){
   const w={};
@@ -370,6 +372,13 @@ function buildDW(dates){
     } else w[dates[i]]=1;
   }
   return w;
+}
+// Фолбэк: дни в стоке по правилам ревизии 23.08 (окно + счёт по датам сетки),
+// если в кэше нет готового dis
+function localDis(dm){
+  let dis=0,prev=0;
+  for(const d of allDates){const s=dm[d]!==undefined?dm[d]:prev;if(s>=3&&d>=W_CUTOFF)dis++;prev=s;}
+  return dis;
 }
 let DISCOUNTS = {};
 
@@ -503,6 +512,22 @@ async function loadStock() {
       SKUS = turnoverData.skus;
       if (turnoverData.dates && turnoverData.dates.length) CHART_DATES = turnoverData.dates;
     }
+    const wd = (turnoverData && turnoverData.window_days) || 730;
+    W_CUTOFF = new Date(Date.now() - wd * 864e5).toISOString().slice(0, 10);
+    // Диагностика 23.08: продажи, не приклеившиеся ни к одной строке остатков
+    // (имя в документах МойСклада != имя в отчёте остатков). Такая вещь в
+    // таблице выглядит «без продаж» и падает в хвост, хотя продаётся.
+    const orph = (turnoverData && turnoverData.orphans) || {};
+    const okeys = Object.keys(orph);
+    if (okeys.length) {
+      console.warn("turnover: продажи без остатков (несовпадение имён):", orph);
+      const top = okeys.slice(0, 5).map(k => `${k} (${fmt(orph[k].nr)} ₽)`).join("; ");
+      const el = document.createElement("div");
+      el.style.cssText = "margin:8px 0;padding:8px 12px;border:1px solid rgba(160,0,3,.35);border-radius:8px;font-size:12px;color:#7a1d1e;background:rgba(160,0,3,.05)";
+      el.textContent = `⚠ У ${okeys.length} позиций есть продажи, но нет строк остатков — имена в документах МойСклада не совпали с именами остатков, их выручка не попала в оборачиваемость: ${top}${okeys.length > 5 ? " …" : ""}. Полный список: /api/turnover-data → orphans.`;
+      const anchor = document.querySelector(".tool-bar") || document.body.firstElementChild;
+      anchor.parentNode.insertBefore(el, anchor.nextSibling);
+    }
   } catch(e) {
     console.error("loadStock error:", e);
     document.getElementById("tb").innerHTML=`<tr><td colspan="15" class="loading">Ошибка загрузки: ${e.message}</td></tr>`;
@@ -520,22 +545,26 @@ function compute() {
     const skNr = sk.nr || 0;
     const skAp = sk.ap || 0;
     const skSea = sk.sea || {};
-    // Дни в стоке: считаются только дни с остатком >= 3 шт суммарно по 3 складам
-    let dis=0,prev=0;
-    for(const d of allDates){const s=dm[d]!==undefined?dm[d]:prev;if(s>=3)dis+=(DW[d]||1);prev=s;}
-    // Оборачиваемость = нетто-выручка (продажи минус возвраты) / дни в стоке
-    const turn=dis>0?skNr/dis:0;
+    const skSeaDays = sk.sea_days || {};
+    // Дни в стоке (окно 2 года, остаток базы >= 3 суммарно по 3 складам,
+    // одна дата сетки = один день) — готовые из кэша; локальный пересчёт
+    // остаётся фолбэком на случай кэша без dis
+    const dis=(sk.dis!=null)?sk.dis:localDis(dm);
+    // Оборачиваемость = нетто-выручка ТОЛЬКО дней «в стоке» / эти же дни.
+    // nris/nqis выровнены с dis по дням (ревизия 23.08); nr — вся выручка
+    // окна, показывается в колонке «выручка», но в turn не входит.
+    const skNrIS=(sk.nris!=null)?sk.nris:skNr;
+    const skNqIS=(sk.nqis!=null)?sk.nqis:skNq;
+    const turn=dis>0?skNrIS/dis:0;
     const sea={};
     for(const s of["winter","spring","summer","autumn"]){
-      const sd=allDates.filter(d=>getSeason(d)===s);
-      let si=0,p2=0;
-      for(const d of sd){const q=dm[d]!==undefined?dm[d]:p2;if(q>=3)si+=(DW[d]||1);p2=q;}
+      const si=skSeaDays[s]||0;
       sea[s]=si>0?(skSea[s]||0)/si:0;
     }
     // остаток = значение на ПОСЛЕДНЮЮ дату снапшота; отсутствие строки = 0 (распродано).
     // Раньше брался «последний записанный» — у распроданных вечно висел фантомный положительный остаток.
     const cs=(allDates.length&&dm[allDates[allDates.length-1]]!==undefined)?dm[allDates[allDates.length-1]]:0;
-    const dsq=dis>0?skNq/dis:0;
+    const dsq=dis>0?skNqIS/dis:0;
     const sup=dsq>0?Math.round(cs/dsq):null;
     const zat=sup!==null?Math.round(sup/90*100):null;
     const needed=Math.round(dsq*90);
@@ -543,9 +572,7 @@ function compute() {
     const defp=needed>0?Math.round(defq/needed*100):0;
     const ord={};
     for(const s of["winter","spring","summer","autumn"]){
-      const sd=allDates.filter(d=>getSeason(d)===s);
-      let si=0,p2=0;
-      for(const d of sd){const q=dm[d]!==undefined?dm[d]:p2;if(q>=3)si+=(DW[d]||1);p2=q;}
+      const si=skSeaDays[s]||0;
       const sqty=skNq>0&&skNr>0?skNq*(skSea[s]||0)/skNr:0;
       ord[s]=si>0?Math.round(sqty/si*SEASON_DAYS[s]):0;
     }
@@ -604,7 +631,6 @@ function sortSizes(keys) {
 
 function computeSize(szKey, baseData) {
   const dm = stockData[szKey] || {};
-  const last365 = allDates.filter(d=>new Date(d)>=new Date(Date.now()-365*24*3600*1000));
   const sk = SKUS[szKey] || {};
   const skNr = sk.nr || 0;
   const skNq = sk.nq || 0;
@@ -612,13 +638,11 @@ function computeSize(szKey, baseData) {
   const skSea = sk.sea || {};
   // остаток = значение на последнюю дату; нет строки = 0 (распродано)
   const cs=(allDates.length&&dm[allDates[allDates.length-1]]!==undefined)?dm[allDates[allDates.length-1]]:0;
-  let dis = (sk.dis != null && sk.dis > 0) ? sk.dis : 0;
-  if (!dis) {
-    let prev2=0;
-    for(const d of last365){const s=dm[d]!==undefined?dm[d]:prev2;if(s>=3)dis+=(DW[d]||1);prev2=s;}
-  }
-  const turn = dis > 0 ? skNr / dis : 0;
-  const dsq = dis > 0 ? skNq / dis : 0;
+  const dis = (sk.dis != null) ? sk.dis : localDis(dm);
+  const skNrIS = (sk.nris != null) ? sk.nris : skNr;
+  const skNqIS = (sk.nqis != null) ? sk.nqis : skNq;
+  const turn = dis > 0 ? skNrIS / dis : 0;
+  const dsq = dis > 0 ? skNqIS / dis : 0;
   const sup = dsq > 0 ? Math.round(cs / dsq) : null;
   const zat = sup !== null ? Math.round(sup/90*100) : null;
   const needed = Math.round(dsq * 90);

@@ -326,10 +326,12 @@ function buildItems(){
     if(sb!==base&&TD[sb]) continue;
     const cat=getCat(base);
     if(!cat||HIDDEN.has(base)||OFFCATS.has(cat)) continue;
-    const dis=t.dis||0, nq=t.nq||0, cs=t.cs||0;
+    // Ревизия 23.08: темп и оборачиваемость — по продажам дней «в стоке»
+    // (nqis/nris), выровненным с dis; фолбэк на nq/nr для старого кэша
+    const dis=t.dis||0, nq=(t.nqis!=null)?t.nqis:(t.nq||0), cs=t.cs||0;
     if(dis<=0||nq<=0) continue;                      // нет продаж вообще
     const rate=nq/dis;                               // шт/день, честный темп
-    const turn=(t.nr||0)/dis;                        // оборачиваемость ₽/день — как на /turnover
+    const turn=((t.nris!=null)?t.nris:(t.nr||0))/dis; // оборачиваемость — как на /turnover
     const incoming=ORDERED[base]||0;
     const stockEff=cs+Math.max(0,incoming);
     const need=Math.ceil(Math.max(0, rate*HORIZON - stockEff));
