@@ -5,9 +5,10 @@
 Запуск:  python tests/test_audit_fixes_1808.py
 
 Покрытие:
-  6. chart по интервалам сетки дат (фикс 21.08, dwv:3)
+  6. chart по интервалам сетки дат (21.08); формула 23.08: окно 2 года,
+     dis по датам сетки, числитель выровнен со днями «в стоке» (dwv:4)
   1. f7763df — sync_sales: возвраты агрегируются по (дата, SKU) перед записью
-  2. 4b245e7 — dis в календарных днях (веса дат: интервал до следующей, потолок 7)
+  2. Ревизия 23.08 — окно/сетка/выравнивание числителя (dwv:4)
   3. cfb6a9b — /api/upload: guard от частичной выгрузки (<70% SKU), ?force=1
   4. 15d9b17 — /api/upload-sales: тип документа по каждой строке, deleted в ответе
   5. 081ecc4 — settle_incoming: applicable=false не вычитается, идемпотентность, unapplied
@@ -119,55 +120,86 @@ def test_returns_aggregated_before_insert():
 
 
 # ────────────────────────────────────────────────────────────────────────────
-# 2. dis в календарных днях (фикс 4b245e7)
+# 2. Формула оборачиваемости ревизии 23.08: окно 2 года, dis по датам сетки
+#    (день за днём, без календарных весов), числитель выровнен со днями
+#    «в стоке» (nris/nqis)
 # ────────────────────────────────────────────────────────────────────────────
-def _expected_dis(dates):
-    """Независимая реализация формулы весов из фикса: вес даты = интервал до
-    следующей даты сетки (пол 1, потолок 7), последняя дата = 1. Позиция в
-    стоке (>=3) на каждую дату — dis = сумма весов."""
-    total = 0
-    for i, d in enumerate(dates):
-        if i + 1 < len(dates):
-            gap = (_date.fromisoformat(dates[i + 1]) - _date.fromisoformat(d)).days
-            total += min(max(gap, 1), 7)
-        else:
-            total += 1
-    return total
-
-
 @test
-def test_dis_in_calendar_days():
-    # 13 понедельников 2024-01-01..2024-03-25 (недельная сетка истории)
-    mondays = [(_date(2024, 1, 1) + timedelta(weeks=i)).isoformat() for i in range(13)]
-    assert mondays[-1] == "2024-03-25" and len(mondays) == 13
-    # затем ежедневная сетка: 10 дат 2024-03-26..2024-04-04
-    daily = [(_date(2024, 3, 26) + timedelta(days=i)).isoformat() for i in range(10)]
-    dates = mondays + daily
-
-    # Ожидание из формулы весов: 12 интервалов Пн→Пн по 7 дн. + последний
-    # понедельник до первой дневной даты (1 дн.) + 9 дневных интервалов по
-    # 1 дн. + последняя дата = 1.  Итого 12*7 + 1 + 9 + 1 = 95.
-    expected = _expected_dis(dates)
-    assert expected == 12 * 7 + 1 + 9 + 1 == 95, f"самопроверка формулы: {expected}"
+def test_turnover_window_grid_and_aligned_numerator():
+    today = _date.today()
+    # Вне окна (2 года): 5 недельных дат ~800..772 дней назад, остаток 5
+    old = [(today - timedelta(days=800 - 7 * i)).isoformat() for i in range(5)]
+    # В окне: 15 ежедневных дат, из них дни 5..7 (индексы) — остаток 0
+    # (вещь отсутствовала), остальные — остаток 5
+    recent = [(today - timedelta(days=14 - i)).isoformat() for i in range(15)]
+    out_idx = {5, 6, 7}
 
     with _Patched() as p:
         c = p.conn()
-        for d in dates:
+        for d in old:
             c.execute("INSERT INTO stock_snapshots (date, sku_name, stock_qty, uploaded_at) "
                       "VALUES (?, ?, 5, '')", (d, "Тестовая куртка"))
+        for i, d in enumerate(recent):
+            c.execute("INSERT INTO stock_snapshots (date, sku_name, stock_qty, uploaded_at) "
+                      "VALUES (?, ?, ?, '')", (d, "Тестовая куртка", 0 if i in out_idx else 5))
+        # Продажи: 100 ₽/шт в каждый день окна (и в дни отсутствия тоже),
+        # плюс 100 ₽ в старой эре (вне окна)
+        for d in recent:
+            c.execute("INSERT INTO sales_data (date, sku_name, qty, revenue, doc_type) "
+                      "VALUES (?, 'Тестовая куртка', 1, 100, 'sale')", (d,))
+        c.execute("INSERT INTO sales_data (date, sku_name, qty, revenue, doc_type) "
+                  "VALUES (?, 'Тестовая куртка', 1, 100, 'sale')", (old[0],))
         c.commit()
         main.rebuild_analytics_json(c)
         c.close()
 
         with open(main.TURNOVER_JSON_PATH, encoding="utf-8") as f:
             turnover = json.load(f)
-        got = turnover["skus"]["Тестовая куртка"]["dis"]
-        assert got == expected, (
-            f"dis = {got}, ожидалось {expected} календарных дней "
-            f"(старый баг: 23 даты сетки = 23 «дня»)")
+        assert turnover["dwv"] == 4, turnover.get("dwv")
+        assert turnover.get("window_days") == main.TURNOVER_WINDOW_DAYS
+        sk = turnover["skus"]["Тестовая куртка"]
+        # dis: только окно, только даты с остатком >=3, одна дата = один день.
+        # Старая эра (5 дат вне окна) и 3 дня отсутствия не считаются: 15-3=12.
+        assert sk["dis"] == 12, f"dis = {sk['dis']}, ожидалось 12 (окно + сетка день за днём)"
+        # nr — вся выручка окна (15 дней по 100), старая эра не входит
+        assert abs(sk["nr"] - 1500) < 1e-6, sk["nr"]
+        # nris — только дни «в стоке»: 12 дней по 100. Продажи дней
+        # отсутствия в оборачиваемость не входят.
+        assert abs(sk["nris"] - 1200) < 1e-6, sk["nris"]
+        assert abs(sk["nqis"] - 12) < 1e-6, sk["nqis"]
+        # Оборачиваемость = nris/dis = ровно 100 ₽/день
+        assert abs(sk["nris"] / sk["dis"] - 100) < 1e-6
         # Сезонные дни согласованы с dis
-        sea = turnover["skus"]["Тестовая куртка"]["sea_days"]
-        assert sum(sea.values()) == expected, f"sum(sea_days) = {sum(sea.values())} != dis"
+        assert sum(sk["sea_days"].values()) == sk["dis"]
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# 2б. Диагностика orphans: продажи без строк остатков (несовпадение имён)
+# ────────────────────────────────────────────────────────────────────────────
+@test
+def test_orphan_sales_diagnostics():
+    today = _date.today()
+    d1 = (today - timedelta(days=3)).isoformat()
+    d2 = (today - timedelta(days=2)).isoformat()
+    with _Patched() as p:
+        c = p.conn()
+        # Остатки есть только у «Рубашка Oxford», продажи же прошли под
+        # именем с двойным пробелом — типичный несматч имён МойСклада
+        for d in (d1, d2):
+            c.execute("INSERT INTO stock_snapshots (date, sku_name, stock_qty, uploaded_at) "
+                      "VALUES (?, 'Рубашка Oxford (M)', 5, '')", (d,))
+        c.execute("INSERT INTO sales_data (date, sku_name, qty, revenue, doc_type) "
+                  "VALUES (?, 'Рубашка  Oxford (M)', 2, 9000, 'sale')", (d2,))
+        c.commit()
+        main.rebuild_analytics_json(c)
+        c.close()
+        with open(main.TURNOVER_JSON_PATH, encoding="utf-8") as f:
+            t = json.load(f)
+        # Продажи не приклеились к остаткам: у базы nr = 0…
+        assert t["skus"]["Рубашка Oxford"]["nr"] == 0
+        # …но потерянная выручка видна в orphans
+        assert "Рубашка  Oxford" in t.get("orphans", {}), t.get("orphans")
+        assert abs(t["orphans"]["Рубашка  Oxford"]["nr"] - 9000) < 1e-6
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -394,15 +426,18 @@ def test_chart_bucketed_by_grid_interval():
         c.close()
         with open(main.TURNOVER_JSON_PATH, encoding="utf-8") as f:
             t = json.load(f)
-        assert t["dwv"] == 3, t.get("dwv")
+        assert t["dwv"] == 4, t.get("dwv")
         chart = t["skus"]["Тестовая куртка"]["chart"]
         # 01..07 -> 700, 08..14 -> 700, 15 -> 100 (интервал до 16 = 1 день),
         # 16,17,18,19 -> по 100; продажа 20.01 (после последнего снапшота) не учтена
         assert chart == [700, 700, 100, 100, 100, 100, 100], chart
         # продажи до первой даты сетки (30.12, 31.12) и после последней — нигде
         assert sum(chart) == 1900, sum(chart)
-        # Согласованность с dis: сумма весов = 7+7+1+1+1+1+1 = 19
-        assert t["skus"]["Тестовая куртка"]["dis"] == 19
+        # Ревизия 23.08: январь 2024 старше окна (2 года) — dis = 0,
+        # и продажи старой эры не входят в nr/nris
+        assert t["skus"]["Тестовая куртка"]["dis"] == 0
+        assert t["skus"]["Тестовая куртка"]["nr"] == 0
+        assert t["skus"]["Тестовая куртка"]["nris"] == 0
 
 # ────────────────────────────────────────────────────────────────────────────
 def run():
