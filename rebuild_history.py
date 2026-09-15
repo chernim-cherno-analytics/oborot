@@ -59,6 +59,58 @@ def _ms_headers():
         raise RuntimeError("MS_TOKEN не задан в переменных окружения Render")
     return {"Authorization": f"Bearer {tok}", "Accept-Encoding": "gzip"}
 
+# Состояние токена МойСклада: последний отказ (401/403) и когда о нём
+# предупреждали в Telegram. Инцидент 12.09 и 15.09.2026: протухший MS_TOKEN
+# две недели превращался в голый 500 на /api/stocks-bystore, и никто не знал.
+_ms_auth_state = {"rejected_at": None, "status": None, "alerted_at": 0.0}
+
+
+def _ms_token_rejected(status: int, body: str):
+    """Фиксирует отказ токена и раз в час шлёт алерт в Telegram."""
+    _ms_auth_state["rejected_at"] = datetime.now().isoformat(timespec="seconds")
+    _ms_auth_state["status"] = status
+    print(f"МойСклад: MS_TOKEN отвергнут ({status}): {body[:300]}")
+    if time.time() - _ms_auth_state["alerted_at"] > 3600:
+        _ms_auth_state["alerted_at"] = time.time()
+        try:
+            import sync
+            sync._notify(f"❌ МойСклад отверг MS_TOKEN ({status}). Остатки, взаимозачёт, "
+                         f"/sizes, /analytics, Париж и виджет наличия не работают, ночной синк "
+                         f"остатков падает. Нужен новый токен в Render → Environment → MS_TOKEN.", False)
+        except Exception:
+            pass
+    raise HTTPException(status_code=502, detail={
+        "error": "MS_TOKEN отвергнут МойСкладом",
+        "ms_status": status, "ms_body": body[:500],
+        "fix": "Render → oborot → Environment → MS_TOKEN: выпустить новый токен "
+               "(POST /security/token) и вставить без 'Bearer' и кавычек"})
+
+
+def _ms_get(url: str, params=None, timeout=90):
+    """GET к API МойСклада: ретраи на 429, внятная ошибка на 401/403 (а не 500)."""
+    import httpx
+    r = None
+    for _attempt in range(6):
+        r = httpx.get(url, params=params, headers=_ms_headers(), timeout=timeout)
+        if r.status_code == 429:
+            time.sleep(3.5)
+            continue
+        if r.status_code in (401, 403):
+            _ms_token_rejected(r.status_code, r.text)
+        if r.status_code >= 400:
+            raise HTTPException(status_code=502, detail={
+                "error": f"МойСклад ответил {r.status_code}", "ms_body": r.text[:500]})
+        _ms_auth_state["rejected_at"] = None
+        return r
+    raise RuntimeError("МойСклад: 429 не ушёл после 6 попыток")
+
+
+def ms_status():
+    """GET /api/ms-status — жив ли токен МойСклада (для плашек на страницах)."""
+    return {"token_set": bool(os.environ.get("MS_TOKEN")),
+            "rejected_at": _ms_auth_state["rejected_at"],
+            "status": _ms_auth_state["status"]}
+
 
 def _ms_stock_on(day_iso: str):
     """Остаток по каждому SKU суммарно по 3 торговым складам на конец дня day_iso."""
@@ -68,19 +120,9 @@ def _ms_stock_on(day_iso: str):
         f"store={MS_API_BASE}/entity/store/{sid}" for sid in TRADE_STORES)
     totals, offset = {}, 0
     while True:
-        r = None
-        for _attempt in range(6):
-            r = httpx.get(f"{MS_API_BASE}/report/stock/all",
-                          params={"filter": flt, "groupBy": "variant",
-                                  "limit": 1000, "offset": offset},
-                          headers=_ms_headers(), timeout=90)
-            if r.status_code == 429:
-                time.sleep(3.5)
-                continue
-            r.raise_for_status()
-            break
-        else:
-            raise RuntimeError(f"МойСклад: 429 не ушёл после 6 попыток ({day_iso})")
+        r = _ms_get(f"{MS_API_BASE}/report/stock/all",
+                    params={"filter": flt, "groupBy": "variant",
+                            "limit": 1000, "offset": offset})
         rows = r.json().get("rows", [])
         for row in rows:
             n = row.get("name")
@@ -130,6 +172,8 @@ def _rb_run(grid):
                 totals = _ms_stock_on(d)
             except Exception as e:
                 _rb_state["errors"].append(f"{d}: {e}")
+                if isinstance(e, HTTPException) and e.status_code == 502:
+                    raise RuntimeError(f"МойСклад недоступен/токен отвергнут — прерываю: {e.detail}")
                 if len(_rb_state["errors"]) > 30:
                     raise RuntimeError("слишком много ошибок — прерываю")
                 _rb_state["done"] += 1
@@ -408,19 +452,9 @@ def stock_on_date(date: str = ""):
         flt = f"moment={date} 23:59:00;store={MS_API_BASE}/entity/store/{sid}"
         offset = 0
         while True:
-            r = None
-            for _attempt in range(6):
-                r = httpx.get(f"{MS_API_BASE}/report/stock/all",
-                              params={"filter": flt, "groupBy": "variant",
-                                      "limit": 1000, "offset": offset},
-                              headers=_ms_headers(), timeout=90)
-                if r.status_code == 429:
-                    time.sleep(3.5)
-                    continue
-                r.raise_for_status()
-                break
-            else:
-                raise RuntimeError("МойСклад: слишком много 429")
+            r = _ms_get(f"{MS_API_BASE}/report/stock/all",
+                        params={"filter": flt, "groupBy": "variant",
+                                "limit": 1000, "offset": offset})
             rows = r.json().get("rows", [])
             for row in rows:
                 n = row.get("name")
@@ -463,6 +497,10 @@ def _agent_name(aid):
                       headers=_ms_headers(), timeout=30)
         if r.status_code == 200:
             nm = r.json().get("name", "")
+        elif r.status_code in (401, 403):
+            _ms_token_rejected(r.status_code, r.text)
+    except HTTPException:
+        raise
     except Exception:
         pass
     if nm:
@@ -648,20 +686,10 @@ def _settle_incoming_locked(force: int = 0):
     for ent in ("supply", "enter"):
         offset = 0
         while True:
-            r = None
-            for _attempt in range(6):
-                r = httpx.get(f"{MS_API_BASE}/entity/{ent}",
-                              params={"filter": f"moment>={cutoff} 00:00:00",
-                                      "expand": "positions.assortment",
-                                      "limit": 50, "offset": offset},
-                              headers=_ms_headers(), timeout=60)
-                if r.status_code == 429:
-                    time.sleep(3.5)
-                    continue
-                r.raise_for_status()
-                break
-            else:
-                raise RuntimeError("МойСклад: слишком много 429")
+            r = _ms_get(f"{MS_API_BASE}/entity/{ent}",
+                        params={"filter": f"moment>={cutoff} 00:00:00",
+                                "expand": "positions.assortment",
+                                "limit": 50, "offset": offset}, timeout=60)
             rows = r.json().get("rows", [])
             for doc in rows:
                 did = ent + ":" + str(doc.get("id", ""))
@@ -741,18 +769,8 @@ def _fetch_all_positions(ent, doc_id, total):
     out = []
     offset = 0
     while offset < total:
-        r = None
-        for _attempt in range(6):
-            r = httpx.get(f"{MS_API_BASE}/entity/{ent}/{doc_id}/positions",
-                          params={"expand": "assortment", "limit": 100, "offset": offset},
-                          headers=_ms_headers(), timeout=60)
-            if r.status_code == 429:
-                time.sleep(3.5)
-                continue
-            r.raise_for_status()
-            break
-        else:
-            raise RuntimeError("МойСклад: слишком много 429 (positions)")
+        r = _ms_get(f"{MS_API_BASE}/entity/{ent}/{doc_id}/positions",
+                    params={"expand": "assortment", "limit": 100, "offset": offset}, timeout=60)
         rows = r.json().get("rows", [])
         if not rows:
             break
@@ -776,6 +794,7 @@ def attach(app):
     app.add_api_route("/api/sales-by-month", sales_by_month, methods=["GET"])
     app.add_api_route("/api/sales-range", sales_range, methods=["GET"])
     app.add_api_route("/api/stock-on-date", stock_on_date, methods=["GET"])
+    app.add_api_route("/api/ms-status", ms_status, methods=["GET"])
     app.add_api_route("/api/yandex-live", yandex_live, methods=["GET"])
     # перекрывает старый /api/stocks-bystore (зеркало) — остатки теперь напрямую из МойСклада
     app.add_api_route("/api/stocks-bystore", stocks_bystore_live, methods=["GET"])

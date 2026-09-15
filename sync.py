@@ -187,21 +187,10 @@ def _ms_fetch_sales_docs(entity: str, days_back: int):
     out = []
     offset = 0
     while True:
-        r = None
-        for _attempt in range(6):
-            r = httpx.get(f"{rh.MS_API_BASE}/entity/{entity}",
-                          params={"filter": f"moment>={cutoff} 00:00:00",
-                                  "expand": "positions.assortment",
-                                  "limit": 50, "offset": offset},
-                          headers=rh._ms_headers(), timeout=90)
-            if r.status_code == 429:
-                import time as _t
-                _t.sleep(3.5)
-                continue
-            r.raise_for_status()
-            break
-        else:
-            raise RuntimeError(f"МойСклад: слишком много 429 ({entity})")
+        r = rh._ms_get(f"{rh.MS_API_BASE}/entity/{entity}",
+                       params={"filter": f"moment>={cutoff} 00:00:00",
+                               "expand": "positions.assortment",
+                               "limit": 50, "offset": offset})
         docs = r.json().get("rows", [])
         for doc in docs:
             if doc.get("applicable") is False:
@@ -341,7 +330,15 @@ def sync_all(dry: bool = False, days_back: int = 0):
     started = datetime.now().isoformat(timespec="seconds")
     result = {"started": started}
     try:
-        result["stock"] = sync_stock(dry=dry)
+        # Инцидент 15.09.2026: при отвергнутом MS_TOKEN sync_stock падал первым
+        # и до продаж/взаимозачёта/кэшей дело не доходило вообще. Теперь каждый
+        # шаг изолирован; итоговое сообщение перечисляет, что именно упало.
+        stock_error = None
+        try:
+            result["stock"] = sync_stock(dry=dry)
+        except Exception as e:
+            stock_error = str(e)
+            result["stock"] = {"error": stock_error}
         # Падение продаж НЕ должно оставлять кэши непересобранными: раньше
         # исключение в sync_sales улетало в общий except, и /api/analytics-data
         # весь день отдавал вчерашний файл — свежие остатки и явные нули
@@ -364,13 +361,19 @@ def sync_all(dry: bool = False, days_back: int = 0):
             site.rebuild_analytics_json(conn)
             conn.close()
             result["caches"] = "rebuilt"
-        result["ok"] = sales_error is None
+        result["ok"] = sales_error is None and stock_error is None
         _ret_warn = ""
         if result.get("sales", {}).get("returns_error"):
             _ret_warn += f"\n⚠️ Возвраты НЕ синхронизированы: {result['sales']['returns_error']}"
         if result.get("sales", {}).get("retail_warning"):
             _ret_warn += f"\n⚠️ Розница: {result['sales']['retail_warning']}"
-        if sales_error:
+        if stock_error:
+            result["error"] = f"sync_stock: {stock_error}" + (f"; sync_sales: {sales_error}" if sales_error else "")
+            _notify(f"❌ Синк: ОСТАТКИ НЕ ОБНОВЛЕНЫ {started}\n{stock_error[:400]}\n"
+                    f"Продажи: {'упали: ' + sales_error[:200] if sales_error else 'ОК'}. "
+                    f"Снапшот остатков за сегодня не записан — таблицы считают от последнего.",
+                    dry)
+        elif sales_error:
             result["error"] = f"sync_sales: {sales_error}"
             _notify(f"⚠️ Синк ЧАСТИЧНО {started}\n"
                     f"Остатки ОК: {result['stock'].get('stock_skus')} SKU, кэши пересобраны.\n"

@@ -339,7 +339,19 @@ async function loadAll(){
       HIST=h&&h.dates?h:null;
       if(SEL) calc();
     }).catch(()=>{ HIST=null; });
-    const bys=await (await fetch("/api/stocks-bystore")).json();
+    // Инцидент 15.09.2026: при отвергнутом MS_TOKEN /api/stocks-bystore отдавал
+    // 500, .json() бросал исключение и ВСЯ страница умирала «ошибка загрузки».
+    // Теперь остатки — необязательная часть: без них считаем чистую пропорцию
+    // продаж и явно предупреждаем.
+    let bys={skus:{}}, stockWarn="";
+    try{
+      const br=await fetch("/api/stocks-bystore");
+      const bj=await br.json().catch(()=>({}));
+      if(!br.ok||bj.error||bj.detail){
+        const d=bj.detail&&(bj.detail.error||bj.detail)||bj.error||("HTTP "+br.status);
+        stockWarn="⚠ остатки МойСклада недоступны ("+(typeof d==="string"?d:JSON.stringify(d))+") — распределение без учёта стока";
+      } else bys=bj;
+    }catch(e){ stockWarn="⚠ остатки МойСклада недоступны — распределение без учёта стока"; }
     for(const [base,rec] of Object.entries(bys.skus||{})){
       if(!isMerch(base)) continue;
       const sm={};
@@ -364,7 +376,8 @@ async function loadAll(){
     // размеров считались по неполной истории без какого-либо предупреждения.
     const failedMonths=monthData.filter(d=>!d).length;
     hint.textContent="продажи с "+MONTHS[MONTHS.length-1]+" · "+PRODUCTS.length+" позиций"
-      +(failedMonths?" · ⚠ не загрузилось месяцев: "+failedMonths+" — данные неполные, обновите страницу":"");
+      +(failedMonths?" · ⚠ не загрузилось месяцев: "+failedMonths+" — данные неполные, обновите страницу":"")
+      +(stockWarn?" · "+stockWarn:"");
     if(SEL) calc();
   }catch(e){
     hint.textContent="ошибка загрузки: "+e.message;
