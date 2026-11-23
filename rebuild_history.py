@@ -226,13 +226,18 @@ def _rb_run(grid):
 
 
 def rebuild_history(request: Request, dry: int = 0,
-                    start: str = "2022-04-01",
+                    start: str = "",
                     daily_from: str = "", end: str = ""):
     """dry=1 — пробные запросы к МойСкладу без записи. Иначе фоновый прогон.
-    Сетка: понедельники от start, ежедневно за последние 365 дней (daily_from)."""
+    Сетка: понедельники от start, ежедневно за последние 365 дней (daily_from).
+    24.11.2026: start по умолчанию = daily_from (только пропущенные дни).
+    Полная пересборка с 2022 — только явным start=2022-04-01: она переписывает
+    историю по ТЕКУЩЕМУ справочнику МойСклада, и переименованные/удалённые
+    товары теряют прошлые остатки (инцидент 23.11: сирот стало 50 вместо 25)."""
     _check_key(request)
     end = end or date.today().isoformat()
     daily_from = daily_from or (date.today() - timedelta(days=365)).isoformat()
+    start = start or daily_from
     if dry:
         probe = {}
         for d in (end, daily_from):

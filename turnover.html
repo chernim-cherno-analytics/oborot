@@ -341,12 +341,12 @@ const CATEGORIES = {
   "Брюки": ["брюки","спортивные брюки"],
   "Рубашки": ["рубашка","рубашка-оригами"],
   "Свитера": ["свитер"],
-  "Худи и свитшоты": ["худи","свитшот"],
+  "Худи и свитшоты": ["худи","свитшот","анорак"],
   "Шорты": ["шорты"],
   "Майки": ["майка","топ","лонгслив","кроп кольчуга","манишка кольчуга","майка кольчуга","укороченная"],
   "Футболки": ["футболка"],
   "Джинсы": ["джинсы"],
-  "Сумки": ["сумка","клатч"],
+  "Сумки": ["сумка","клатч","рюкзак"],
   "Аксессуары": ["ремень","шарф","шапка","меховой ворот","воротник","очки"],
   "Украшения": ["браслет","кольцо","подвеска","кафф","цепь","цепочка","сет из","серьга","серёжка","пирсинг"],
   "Нижнее белье": ["боксер","боксёр","брифы","комплект нижнег","трусы","носки"],
@@ -576,7 +576,7 @@ function compute() {
       const sqty=skNq>0&&skNr>0?skNq*(skSea[s]||0)/skNr:0;
       ord[s]=si>0?Math.round(sqty/si*SEASON_DAYS[s]):0;
     }
-    computed[base]={dis,turn,sea,cs,sup,zat,defq,defp,ord,ap:skAp,nr:skNr,chart:sk.chart||[]};
+    computed[base]={dis,turn,sea,cs,sup,zat,defq,defp,ord,ap:skAp,nr:skNr,nq:skNq,dsq,chart:sk.chart||[]};
   }
 }
 
@@ -605,7 +605,9 @@ function buildTabs() {
     if(!c) continue;
     cnt[c]=(cnt[c]||0)+1;
   }
-  document.getElementById("cat-bar").innerHTML=CAT_ORDER.filter(c=>cnt[c]>0).map(c=>
+  const nModels=MODELS.filter(m=>modelMembers(m).length).length;
+  if(nModels) cnt[MODELS_TAB]=nModels;
+  document.getElementById("cat-bar").innerHTML=[MODELS_TAB,...CAT_ORDER].filter(c=>cnt[c]>0).map(c=>
     `<button class="cat-btn ${c===currentCat?"active":""}" onclick="selCat('${c}')">${c}<span class="cnt">${cnt[c]}</span></button>`
   ).join("");
 }
@@ -670,6 +672,7 @@ function render() {
   const tb=document.getElementById("tb");
   tb.innerHTML="";
   const q=(document.getElementById("search").value||"").toLowerCase();
+  if(currentCat===MODELS_TAB){ renderModels(q); return; }
   const items=Object.entries(computed)
     .filter(([b])=>!hiddenItems.has(b)&&getCat(b)&&(q?mw(b,q):getCat(b)===currentCat))
     .sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
@@ -801,6 +804,210 @@ function render() {
       });
     }
   }
+}
+
+// ── Модели (24.11.2026, решение Влада) ──
+// Модель = несколько товаров (цвета, принты) одного кроя, которые шьются одним
+// заказом под минимум производства. Сами товары не меняются: это отдельный вид.
+// Формула (способ 3, утверждён Владом 24.11):
+//   оборачиваемость модели = Σ (Rᵢ / Dᵢ) по входящим товарам,
+//   где Dᵢ — дни товара в стоке (остаток ≥ 3), Rᵢ — нетто-выручка в эти же дни.
+//   Каждый цвет делится только на СВОИ дни в наличии, темпы складываются:
+//   «сколько модель приносит в день, когда на полке вся линейка».
+// В сумму идут товары с Dᵢ ≥ MODEL_MIN_DAYS (9 дней, решение Влада 24.11);
+// у кого меньше — видны в развёртке с пометкой, в сумму не входят.
+// Товары из архива в модель не входят вовсе.
+// Темп в штуках, сезоны и «заказ по сезонам» складываются так же; остаток —
+// сумма остатков всех входящих товаров; запас = Σ остатков / Σ темпов в шт.
+const MODEL_MIN_DAYS = 9;
+const MODELS_TAB = "Модели";
+// all: все слова должны быть в названии; any: список таких наборов (хватит одного);
+// not: слова-исключения; cat: все товары категории.
+const MODELS = [
+  {name:'Тренч "Тринити"',               any:[["тренч","тринити"]], not:["пояс"]},
+  {name:'Пальто "Объятие"',              any:[["пальто","объят"]]},
+  {name:'Куртка "Петербургская"',        any:[["куртка","петербург"]]},
+  {name:'Бомбер-шарпей',                 any:[["шарпей"]]},
+  {name:'Пальто "Петербургское"',        any:[["пальто","петербург"]]},
+  {name:'Куртка "Плохого / Хорошего парня"', any:[["куртка","плохого парня"],["куртка","хорошего парня"]]},
+  {name:'Пиджак "На выход"',             any:[["пиджак","на выход"]]},
+  {name:'Пиджак двойной',                any:[["пиджак двойной"]]},
+  {name:'Брюки "На выход"',              any:[["брюки","на выход"]]},
+  {name:'Атласные брюки',                any:[["атласные","брюки"]]},
+  {name:'Брюки "Джаз"',                  any:[["брюки","джаз"]]},
+  {name:'Джинсы',                        any:[["джинсы"]]},
+  {name:'Рубашка "Скетч"',               any:[["рубашка","скетч"]]},
+  {name:'Рубашка "Лебедь"',              any:[["рубашка","лебедь"]]},
+  {name:'Рубашка "Тюльпан"',             any:[["рубашка","тюльпан"]]},
+  {name:'Рубашка "Амальфи"',             any:[["рубашка","амальфи"]]},
+  {name:'Рубашка "Орёл и Решка"',        any:[["рубашка","решка"]]},
+  {name:'Рубашка "Амур"',                any:[["рубашка","амур"]]},
+  {name:'Свитер "Комфорт плюс"',         any:[["свитер","комфорт плюс"]]},
+  {name:'Свитер "Нападающий"',           any:[["свитер","нападающ"]]},
+  {name:'Свитер "Приятный"',             any:[["свитер","приятн"]]},
+  {name:'Свитер с сердцем / "Чернее черного"', any:[["свитер","сердц"],["свитер","чернее"]]},
+  {name:'Свитер "Амальфи"',              any:[["свитер","амальфи"]]},
+  {name:'Худи "Скетч"',                  any:[["худи","скетч"]]},
+  {name:'Свитшот "Регби"',               any:[["свитшот","регби"]]},
+  {name:'Свитшот "Каскад"',              any:[["свитшот","каскад"]]},
+  {name:'Шорты "На вечер"',              any:[["шорты","на вечер"]]},
+  {name:'Шорты "Орёл и Решка"',          any:[["шорты","решка"]]},
+  {name:'Шорты "Приличные"',             any:[["шорты","приличн"]]},
+  {name:'Майка с рельефами',             any:[["майка","рельеф"]]},
+  {name:'Лонгслив "Искал такой"',        any:[["лонгслив","искал"]]},
+  {name:'Лонгслив "Интерференция"',      any:[["лонгслив","интерференц"]]},
+  {name:'Майка "Cherry Cola Nights" / "Mon Amour" / "Amour in July"', any:[["майка","cherry cola"],["майка","mon amour"],["майка","amour in july"]]},
+  {name:'Майка "Античная"',              any:[["майка","античн"]]},
+  {name:'Майка "Лето"',                  any:[["майка","\"лето\""]]},
+  {name:'Майка "Спасение"',              any:[["майка","спасени"]]},
+  {name:'Футболка "Искал такую"',        any:[["футболка","искал"]]},
+  {name:'Футболка "По тонкому льду"',    any:[["футболка","тонкому льду"]]},
+  {name:'Футболка без рукавов',          any:[["футболка без рукавов"]]},
+  {name:'Футболка со вставками',         any:[["футболка","вставк"]]},
+  {name:'Сумка "Килл Билл"',             any:[["сумка","килл билл"]]},
+  {name:'Ремни',                         any:[["ремень"]]},
+  {name:'Шарфы',                         any:[["шарф"]]},
+  {name:'Украшения',                     cat:"Украшения"},
+  {name:'Бельё "В рубчик" (брифы и боксеры)', any:[["брифы","в рубчик"],["боксеры","в рубчик"],["боксёры","в рубчик"]]},
+  {name:'Брелоки',                       any:[["брелок"]]},
+  {name:'Галстук "Вам идет"',            any:[["галстук","вам ид"]]},
+  {name:'Анораки',                       any:[["анорак"]]},
+];
+function modelMatch(m, base){
+  const nl = base.toLowerCase().replace(/ё/g,"е");
+  const norm = w => w.toLowerCase().replace(/ё/g,"е");
+  if (m.cat) return getCat(base) === m.cat;
+  if (m.not && m.not.some(w => nl.includes(norm(w)))) return false;
+  return (m.any||[]).some(set => set.every(w => nl.includes(norm(w))));
+}
+function modelMembers(m){
+  return Object.keys(computed).filter(b => !hiddenItems.has(b) && getCat(b) && modelMatch(m, b))
+    .sort((a,b)=>(computed[b].turn||0)-(computed[a].turn||0));
+}
+function computeModel(m){
+  const members = modelMembers(m);
+  if (!members.length) return null;
+  const counted = members.filter(b => (computed[b].dis||0) >= MODEL_MIN_DAYS);
+  let turn=0, dsq=0, cs=0, nr=0, nq=0, maxDis=0;
+  const sea={winter:0,spring:0,summer:0,autumn:0}, ord={winter:0,spring:0,summer:0,autumn:0};
+  for (const b of counted){
+    const d = computed[b];
+    turn += d.turn||0; dsq += d.dsq||0;
+    for (const s of ["winter","spring","summer","autumn"]){ sea[s]+=d.sea[s]||0; ord[s]+=d.ord[s]||0; }
+    if ((d.dis||0) > maxDis) maxDis = d.dis;
+  }
+  for (const b of members){ const d=computed[b]; cs += d.cs>0?d.cs:0; nr += d.nr||0; nq += d.nq||0; }
+  const sup = dsq>0 ? Math.round(cs/dsq) : null;
+  const zat = sup!==null ? Math.round(sup/90*100) : null;
+  const needed = Math.round(dsq*90);
+  const defq = Math.max(0, needed-cs);
+  const defp = needed>0 ? Math.round(defq/needed*100) : 0;
+  const share = {};
+  for (const b of members) share[b] = (dsq>0 && (computed[b].dis||0)>=MODEL_MIN_DAYS) ? Math.round((computed[b].dsq||0)/dsq*100) : null;
+  return {members, counted, turn, dsq, sea, ord, cs, sup, zat, defq, defp, nr, ap: nq>0?nr/nq:0, maxDis, share};
+}
+function renderModels(q){
+  const tb=document.getElementById("tb");
+  tb.innerHTML="";
+  let rows = MODELS.map(m=>[m, computeModel(m)]).filter(([,d])=>d);
+  if (q) rows = rows.filter(([m,d]) => mw(m.name,q) || d.members.some(b=>mw(b,q)));
+  rows.sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
+  if(!rows.length){tb.innerHTML=`<tr><td colspan="15" class="loading">Нет данных</td></tr>`;return;}
+  rows.forEach(([m,d], mi)=>{
+    const cls=rowCls(d.turn,d.nr);
+    const [zc,zl,zt]=zatStyle(d.zat);
+    const sellout=d.sup!==null?new Date(Date.now()+d.sup*86400000).toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric"}):"—";
+    const mid="mdl_"+mi;
+    const tr=document.createElement("tr");
+    tr.className=`pr ${cls}`;
+    tr.innerHTML=`
+      <td><span class="ei">▶</span><span class="pname">${esc(m.name)}</span><div style="font-size:10px;opacity:.55;margin-top:2px">${d.counted.length} из ${d.members.length} в сумме · модель</div></td>
+      <td class="nb">${d.maxDis?fmt(d.maxDis):"—"}<div style="font-size:9px;opacity:.55;margin-top:2px">макс. по цветам</div></td>
+      <td class="nb">${d.ap>0?fmt(d.ap)+" ₽":"—"}</td>
+      <td class="nb nbig">${fmt(d.turn)}</td>
+      <td class="nb">${fmt(d.sea.winter)}</td>
+      <td class="nb">${fmt(d.sea.spring)}</td>
+      <td class="nb">${fmt(d.sea.summer)}</td>
+      <td class="nb">${fmt(d.sea.autumn)}</td>
+      <td class="nb nbig">${fmt(d.cs)}</td>
+      <td class="nb">${d.sup!==null?d.sup+" дн"+(d.sup>0?"<div style='font-size:9px;opacity:.55;margin-top:2px'>до "+new Date(Date.now()+d.sup*86400000).toLocaleDateString("ru-RU",{day:"2-digit",month:"2-digit",year:"2-digit"})+"</div>":""):"—"}</td>
+      <td><div class="zbar"><div class="zfill" style="width:${Math.min(d.zat||0,100)}%;background:${zc}"></div><div class="ztxt" style="color:${zt}">${zl}</div></div></td>
+      <td class="nb"><span style="font-size:11px;font-weight:600">${d.defq}</span></td>
+      <td></td><td></td><td></td>`;
+    tb.appendChild(tr);
+
+    const dtr=document.createElement("tr");
+    dtr.className="dr"; dtr.style.display="none";
+    const dtd=document.createElement("td");
+    dtd.colSpan=15;
+    dtd.innerHTML=`<div class="dp">
+      <div class="cc">
+        <div class="ctitle">Оборачиваемость цветов модели: 14-дневное скользящее среднее (₽/день)</div>
+        <canvas style="width:100%;height:160px;display:block"></canvas>
+        <div style="font-size:10px;opacity:.6;margin-top:6px">Оборачиваемость модели = сумма оборачиваемостей цветов: каждый цвет делится на свои дни в стоке (остаток ≥ 3). В сумму входят цвета с ${MODEL_MIN_DAYS}+ днями в стоке. Доля цвета = его темп в штуках / темп модели.</div>
+      </div>
+      <div class="ds">
+        <div class="dcard"><div class="dct">Сток на 90 дней</div><div class="dcv" style="color:${zt}">${d.zat!==null?d.zat+"%":"—"}</div><div class="dcs">${sellout}</div></div>
+        <div class="dcard"><div class="dct">Недостаток на 90 дней</div><div class="dcv">${d.defq} шт</div><div class="dcs">${d.defp}% от нормы · темп ${(d.dsq).toLocaleString("ru-RU",{maximumFractionDigits:2})} шт/день</div></div>
+        <div class="dcard"><div class="dct">Заказ по сезонам (3 мес)</div><div class="og">
+          <div class="oi"><div class="ois">Весна</div><div class="oiv">${d.ord.spring}</div></div>
+          <div class="oi"><div class="ois">Лето</div><div class="oiv">${d.ord.summer}</div></div>
+          <div class="oi"><div class="ois">Осень</div><div class="oiv">${d.ord.autumn}</div></div>
+          <div class="oi"><div class="ois">Зима</div><div class="oiv">${d.ord.winter}</div></div>
+        </div></div>
+      </div>
+    </div>`;
+    dtr.appendChild(dtd);
+    tb.appendChild(dtr);
+
+    const SIZE_COLORS=["rgba(251,191,36,0.9)","rgba(221,0,4,0.9)","rgba(167,139,250,0.9)","rgba(56,189,248,0.9)","rgba(251,113,133,0.9)"];
+    for (const b of d.members){
+      const md=computed[b];
+      const inSum=(md.dis||0)>=MODEL_MIN_DAYS;
+      const [szc,szl,szt]=zatStyle(md.zat);
+      const sh=d.share[b];
+      const str=document.createElement("tr");
+      str.className=`sr ${mid}`;
+      str.style.display="none";
+      if(!inSum) str.style.opacity=".5";
+      str.innerHTML=`
+        <td>↳ ${esc(b)}<div style="font-size:10px;opacity:.7;margin-top:2px">${inSum?("доля в заказе "+(sh!==null?sh+"%":"—")):("не в сумме: "+(md.dis||0)+" дн в стоке, нужно "+MODEL_MIN_DAYS)}</div></td>
+        <td class="nb">${fmt(md.dis)}</td>
+        <td class="nb">${md.ap>0?fmt(md.ap)+" ₽":"—"}</td>
+        <td class="nb nbig">${md.nr>0?fmt(md.turn):"—"}</td>
+        <td class="nb">${fmt(md.sea.winter)}</td>
+        <td class="nb">${fmt(md.sea.spring)}</td>
+        <td class="nb">${fmt(md.sea.summer)}</td>
+        <td class="nb">${fmt(md.sea.autumn)}</td>
+        <td class="nb nbig">${fmt(md.cs)}</td>
+        <td class="nb">${md.sup!==null?md.sup+" дн":"—"}</td>
+        <td><div class="zbar" style="width:52px;height:16px"><div class="zfill" style="width:${Math.min(md.zat||0,100)}%;background:${szc}"></div><div class="ztxt" style="color:${szt};font-size:9px">${szl}</div></div></td>
+        <td class="nb"><span style="font-size:11px;font-weight:600">${md.defq}</span></td>
+        <td>${realDisc(md.ap,b)}</td>
+        <td>${discInput(b)}</td>
+        <td><button class="arch-btn" data-base="${esc(b)}">в архив</button></td>`;
+      tb.appendChild(str);
+    }
+
+    tr.querySelector("td:first-child").addEventListener("click",()=>{
+      const open=dtr.style.display!=="none";
+      document.querySelectorAll("."+mid).forEach(r=>r.style.display=open?"none":"");
+      dtr.style.display=open?"none":"";
+      dtd.querySelector(".dp").classList.toggle("open",!open);
+      tr.querySelector(".ei").classList.toggle("open",!open);
+      if(!open){
+        const cv=dtd.querySelector("canvas");
+        setTimeout(()=>{
+          const W=cv.parentElement?.offsetWidth||800;
+          cv.width=W; cv.height=160;
+          const series=d.counted.map((b,i)=>({sku:b,chart:(SKUS[b]&&SKUS[b].chart)||[],color:SIZE_COLORS[i%SIZE_COLORS.length]})).filter(s=>s.chart.length);
+          if(!series.length) return;
+          if(series.length===1){drawChart(series[0].sku,cv,series[0].chart,series[0].color);return;}
+          drawMultiChart(cv,series);
+        },50);
+      }
+    });
+  });
 }
 
 function renderArchive() {
