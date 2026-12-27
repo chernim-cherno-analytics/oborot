@@ -205,7 +205,7 @@
 function esc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 const CATEGORIES = {
   "Верхняя одежда": ["бомбер","куртка","тренч","пальто","ветровка","олимпийка","комбинезон","фрак","меховой пиджак"],
-  "Костюмы": ["пиджак","жилет-галстук","корсетный жилет"],
+  "Костюмы": ["пиджак","жилет-галстук","корсетный жилет","жилетка"],
   "Брюки": ["брюки","спортивные брюки"],
   "Рубашки": ["рубашка","рубашка-оригами"],
   "Свитера": ["свитер"],
@@ -216,7 +216,7 @@ const CATEGORIES = {
   "Джинсы": ["джинсы"],
   "Сумки": ["сумка","клатч","рюкзак"],
   "Аксессуары": ["ремень","шарф","шапка","меховой ворот","воротник","очки"],
-  "Украшения": ["браслет","кольцо","подвеска","кафф","цепь","цепочка","сет из","серьга","серёжка","пирсинг"],
+  "Украшения": ["браслет","кольцо","колье","подвеска","кафф","цепь","цепочка","сет из","серьга","серёжка","пирсинг"],
   "Нижнее белье": ["боксер","боксёр","брифы","комплект нижнег","трусы","носки"],
   "Прочее": []
 };
@@ -243,7 +243,7 @@ async function loadAll(){
   try{
     const [td, cp, costs, china, ordered, hidden, bys] = await Promise.all([
       fetch("/api/turnover-data").then(r=>r.json()),
-      fetch("/api/cost-prices").then(r=>r.json()),
+      fetch("/api/cost-prices").then(r=>{if(!r.ok)throw new Error("цены из МойСклада не прочитаны (HTTP "+r.status+")");return r.json();}),
       fetch("/api/costs").then(r=>r.json()),
       fetch("/api/projects/china-global/data").then(r=>r.json()).catch(()=>({added:[]})),
       fetch("/api/adjustments?project_id=analytics-ordered").then(r=>r.json()).catch(()=>({})),
@@ -575,5 +575,6 @@ async function savePdf(doc, filename){
 
 loadAll();
 </script>
+<script src="/data-health.js" defer></script>
 </body>
 </html>

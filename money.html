@@ -157,7 +157,7 @@ function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").rep
 function mw(name,q){ if(!q) return true; const nl=name.toLowerCase(); return q.split(/\s+/).every(w=>nl.includes(w)); }
 const CATEGORIES = {
   "Верхняя одежда": ["бомбер","куртка","тренч","пальто","ветровка","олимпийка","комбинезон","фрак","меховой пиджак"],
-  "Костюмы": ["пиджак","жилет-галстук","корсетный жилет"],
+  "Костюмы": ["пиджак","жилет-галстук","корсетный жилет","жилетка"],
   "Брюки": ["брюки","спортивные брюки"],
   "Рубашки": ["рубашка","рубашка-оригами"],
   "Свитера": ["свитер"],
@@ -168,7 +168,7 @@ const CATEGORIES = {
   "Джинсы": ["джинсы"],
   "Сумки": ["сумка","клатч","рюкзак"],
   "Аксессуары": ["ремень","шарф","шапка","меховой ворот","воротник","очки"],
-  "Украшения": ["браслет","кольцо","подвеска","кафф","цепь","цепочка","сет из","серьга","серёжка","пирсинг"],
+  "Украшения": ["браслет","кольцо","колье","подвеска","кафф","цепь","цепочка","сет из","серьга","серёжка","пирсинг"],
   "Нижнее белье": ["боксер","боксёр","брифы","комплект нижнег","трусы","носки"],
   "Прочее": []
 };
@@ -208,7 +208,7 @@ async function loadAll(){
   ]);
   if(!bysR.ok) throw new Error("HTTP "+bysR.status);
   const bys=await bysR.json();
-  let CP={}; try{ CP=await cpR.json(); }catch(e){}
+  let CP={}; try{ if(cpR.ok) CP=await cpR.json(); }catch(e){}
   let T={};  try{ T=(await tR.json()).skus||{}; }catch(e){}
   let hidden=new Set(); try{ hidden=new Set(await hR.json()); }catch(e){}
 
@@ -303,5 +303,6 @@ function render(){
 document.getElementById("search").addEventListener("input",render);
 loadAll().catch(e=>{ document.getElementById("tb").innerHTML='<tr><td colspan="8" class="loading">Не удалось загрузить данные: '+esc(e.message)+'</td></tr>'; });
 </script>
+<script src="/data-health.js" defer></script>
 </body>
 </html>

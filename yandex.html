@@ -148,7 +148,7 @@ async function load(){
   const [yRes,cRes]=await Promise.all([fetch("/api/yandex-live"),fetch("/api/cost-prices")]);
   if(!yRes.ok) throw new Error("HTTP "+yRes.status);
   DATA=await yRes.json();
-  try{ COSTP=await cRes.json(); }catch(e){ COSTP={}; }
+  try{ COSTP=cRes.ok?await cRes.json():{}; }catch(e){ COSTP={}; }
   if(DATA.error){
     document.getElementById("toptb").innerHTML='<tr><td colspan="5" class="loading">'+esc(DATA.error)+'</td></tr>';
     return;
@@ -276,5 +276,6 @@ document.addEventListener("input",(e)=>{ if(e.target&&e.target.id==="search"&&DA
 window.addEventListener("resize",()=>{ if(DATA&&!DATA.error) render(); });
 load().catch(e=>{ document.getElementById("toptb").innerHTML='<tr><td colspan="5" class="loading">Не удалось загрузить данные: '+esc(e.message)+'</td></tr>'; });
 </script>
+<script src="/data-health.js" defer></script>
 </body>
 </html>

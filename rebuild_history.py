@@ -91,8 +91,15 @@ def _ms_get(url: str, params=None, timeout=90):
     import httpx
     r = None
     for _attempt in range(6):
-        r = httpx.get(url, params=params, headers=_ms_headers(), timeout=timeout)
-        if r.status_code == 429:
+        try:
+            r = httpx.get(url, params=params, headers=_ms_headers(), timeout=timeout)
+        except httpx.TransportError:
+            # обрыв связи: две повторные попытки, дальше отдаём ошибку
+            if _attempt >= 2:
+                raise
+            time.sleep(3.5)
+            continue
+        if r.status_code == 429 or (r.status_code in (502, 503, 504) and _attempt < 2):
             time.sleep(3.5)
             continue
         if r.status_code in (401, 403):
@@ -320,62 +327,18 @@ def _migrate_project_tables():
     conn.close()
 
 
-_retail_cache = {"t": 0.0, "data": None}
-
-
 def retail_prices():
-    """Розничные цены («Цена продажи») из зеркала МойСклада, по имени товара. Кэш 1 час."""
-    if _retail_cache["data"] is not None and time.time() - _retail_cache["t"] < 3600:
-        return _retail_cache["data"]
-    import sync
-    pg = sync.get_pg()
-    try:
-        cur = pg.cursor()
-        cur.execute("""SELECT p.name, MAX(sp.value)/100.0
-                       FROM lenproduct_saleprice sp
-                       JOIN lenproduct p ON p.id = sp.id
-                       WHERE sp.pricetype_name = 'Цена продажи' AND sp.value > 0
-                       GROUP BY p.name""")
-        data = {str(n): float(v) for n, v in cur.fetchall() if n}
-    finally:
-        pg.close()
-    _retail_cache["t"] = time.time()
-    _retail_cache["data"] = data
-    return data
-
-
-_costprice_cache = {"t": 0.0, "data": None}
+    """Розничные цены («Цена продажи») по имени товара, из карточек МойСклада."""
+    import sales_docs
+    return {n: v["price"] for n, v in sales_docs.prices().items() if v["price"] > 0}
 
 
 def cost_prices():
-    """Цены из зеркала МойСклада по имени товара:
+    """Цены по имени товара, из карточек МойСклада (до 27.12.2026 бралось из зеркала):
     price = «Цена продажи», cost = «Себестоимость», purchase = закупочная (пошив).
     Ткань = cost - purchase (считается на клиенте). Кэш 1 час."""
-    if _costprice_cache["data"] is not None and time.time() - _costprice_cache["t"] < 3600:
-        return _costprice_cache["data"]
-    import sync
-    pg = sync.get_pg()
-    try:
-        cur = pg.cursor()
-        cur.execute("""
-            SELECT p.name,
-                   MAX(p.buyprice_value)/100.0 AS purchase,
-                   MAX(CASE WHEN sp.pricetype_name = 'Себестоимость' THEN sp.value END)/100.0 AS cost,
-                   MAX(CASE WHEN sp.pricetype_name = 'Цена продажи' THEN sp.value END)/100.0 AS price
-            FROM lenproduct p
-            LEFT JOIN lenproduct_saleprice sp ON sp.id = p.id
-            GROUP BY p.name""")
-        data = {}
-        for n, purchase, cost, price in cur.fetchall():
-            if not n:
-                continue
-            data[str(n)] = {"purchase": float(purchase or 0), "cost": float(cost or 0),
-                            "price": float(price or 0)}
-    finally:
-        pg.close()
-    _costprice_cache["t"] = time.time()
-    _costprice_cache["data"] = data
-    return data
+    import sales_docs
+    return sales_docs.prices()
 
 
 _sbm_cache = {"t": 0.0, "data": None}
@@ -514,67 +477,16 @@ def _agent_name(aid):
 
 
 def yandex_live():
-    """Продажи Яндекс.Маркета из зеркала МойСклада (отгрузки контрагента-маркетплейса).
-    {agent, skus: {base: {"2026-07": [qty, rev]}}, returns: {"2026-07": [qty, rev]}}. Кэш 1 час."""
+    """Продажи Яндекс.Маркета: отгрузки контрагента-маркетплейса из МойСклада.
+    {agent, skus: {base: {"2026-07": [qty, rev]}}, returns: {"2026-07": [qty, rev]}}.
+    До 27.12.2026 читалось из зеркала LensSklad. Кэш 1 час (ошибку не кэшируем)."""
     if _ya_cache["data"] is not None and time.time() - _ya_cache["t"] < 3600:
         return _ya_cache["data"]
-    import sync
-    import main as site
-    pg = sync.get_pg()
-    try:
-        cur = pg.cursor()
-        # массовые контрагенты (маркетплейсы отгружаются на одного агента)
-        cur.execute("""SELECT agent_id, COUNT(*) FROM lendemand
-                       WHERE agent_id IS NOT NULL GROUP BY agent_id
-                       HAVING COUNT(*) >= 200 ORDER BY COUNT(*) DESC""")
-        cands = [r[0] for r in cur.fetchall()]
-        ya = None
-        names = {}
-        for a in cands:
-            nm = _agent_name(a)
-            names[a] = nm
-            if "яндекс" in nm.lower() or "yandex" in nm.lower():
-                ya = a
-                break
-        if not ya:
-            return {"error": "Контрагент Яндекса не найден среди массовых агентов", "agents": names}
-        # продажи по месяцам и позициям
-        cur.execute("""
-            SELECT to_char(h.moment,'YYYY-MM') AS m, COALESCE(v.name, pr.name) AS sku,
-                   SUM(p.quantity) AS q,
-                   SUM(p.price*p.quantity*(1-COALESCE(p.discount,0)/100.0))/100.0 AS r
-            FROM lendemand_position p
-            JOIN lendemand h ON h.id = p.id
-            LEFT JOIN lenvariant v ON v.id = RIGHT(p.assortment_id, 36)
-            LEFT JOIN lenproduct pr ON pr.id = RIGHT(p.assortment_id, 36)
-            WHERE h.agent_id = %s AND COALESCE(v.name, pr.name) IS NOT NULL
-            GROUP BY 1, 2""", (ya,))
-        skus = {}
-        for m, sku, q, r in cur.fetchall():
-            base = site._canon_name(str(sku))
-            d = skus.setdefault(base, {})
-            cur2 = d.get(m) or [0.0, 0.0]
-            cur2[0] += float(q or 0)
-            cur2[1] += float(r or 0)
-            d[m] = cur2
-        for base, d in skus.items():
-            for m, v in d.items():
-                d[m] = [round(v[0], 1), round(v[1])]
-        # возвраты по месяцам
-        cur.execute("""
-            SELECT to_char(h.moment,'YYYY-MM') AS m,
-                   SUM(p.quantity) AS q,
-                   SUM(p.price*p.quantity*(1-COALESCE(p.discount,0)/100.0))/100.0 AS r
-            FROM lensalesreturn_position p
-            JOIN lensalesreturn h ON h.id = p.id
-            WHERE h.agent_id = %s
-            GROUP BY 1""", (ya,))
-        rets = {m: [round(float(q or 0), 1), round(float(r or 0))] for m, q, r in cur.fetchall()}
-    finally:
-        pg.close()
-    data = {"agent": names.get(ya, ""), "skus": skus, "returns": rets}
-    _ya_cache["t"] = time.time()
-    _ya_cache["data"] = data
+    import sales_docs
+    data = sales_docs.yandex_data()
+    if not data.get("error"):
+        _ya_cache["t"] = time.time()
+        _ya_cache["data"] = data
     return data
 
 
@@ -583,7 +495,7 @@ _bys_cache = {"t": 0.0, "data": None}
 
 def stocks_bystore_live():
     """Замена /api/stocks-bystore: остатки берём ЖИВЬЁМ из МойСклада
-    (отчёт остатков зеркала LensSklad может отставать), хронологию продаж — из зеркала.
+    (отчёт остатков зеркала LensSklad может отставать), хронологию продаж из sales_detail.
     Формат совместим со старым эндпоинтом."""
     import re as _re2
     import main as site
@@ -604,39 +516,22 @@ def stocks_bystore_live():
                                               "last": [None] * len(stores), "seen": [None] * len(stores)})
         for i, q in enumerate(per):
             srec["per"][i] += q
-    # хронология последних продаж — из зеркала (отгрузки там свежие)
+    # хронология последних продаж: из sales_detail (документы МойСклада со складом)
+    last_map, seen = {}, {}
     try:
-        import sync
-        pg = sync.get_pg()
-        cur = pg.cursor()
-        cur.execute("""
-            SELECT sku, store, MAX(last)::date FROM (
-                SELECT COALESCE(v.name, p.name) AS sku, st.name AS store, MAX(h.moment) AS last
-                FROM lendemand_position dp
-                JOIN lendemand h ON h.id = dp.id
-                JOIN lenstore st ON st.id = h.store_id
-                LEFT JOIN lenvariant v ON v.id = RIGHT(dp.assortment_id, 36)
-                LEFT JOIN lenproduct p ON p.id = RIGHT(dp.assortment_id, 36)
-                WHERE COALESCE(v.name, p.name) IS NOT NULL GROUP BY 1, 2
-                UNION ALL
-                SELECT COALESCE(v.name, p.name), st.name, MAX(h.moment)
-                FROM lenretaildemand_position rp
-                JOIN lenretaildemand h ON h.id = rp.id
-                JOIN lenstore st ON st.id = h.store_id
-                LEFT JOIN lenvariant v ON v.id = RIGHT(rp.assortment_id, 36)
-                LEFT JOIN lenproduct p ON p.id = RIGHT(rp.assortment_id, 36)
-                WHERE COALESCE(v.name, p.name) IS NOT NULL GROUP BY 1, 2
-            ) t GROUP BY 1, 2""")
-        last_map = {(str(a), str(b)): str(c) for a, b, c in cur.fetchall() if a and b and c}
-        pg.close()
+        import sales_docs
+        last_map = sales_docs.last_sale_map()
+    except Exception as e:
+        print("stocks-bystore: даты последних продаж не прочитаны:", e)
+    try:
         seen = site._seen_map()
-        for base, rec in skus.items():
-            for size, srec in rec["sizes"].items():
-                for i, st in enumerate(stores):
-                    srec["last"][i] = last_map.get((srec["full"], st))
-                    srec["seen"][i] = seen.get((srec["full"], site._store_key(st)))
-    except Exception:
-        pass
+    except Exception as e:
+        print("stocks-bystore: хронология остатков не прочитана:", e)
+    for base, rec in skus.items():
+        for size, srec in rec["sizes"].items():
+            for i, st in enumerate(stores):
+                srec["last"][i] = last_map.get((srec["full"], st))
+                srec["seen"][i] = seen.get((srec["full"], site._store_key(st)))
     out = {"stores": stores, "skus": skus}
     _bys_cache["t"] = time.time()
     _bys_cache["data"] = out

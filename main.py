@@ -2402,6 +2402,10 @@ if SYNC_ENABLED:
     from apscheduler.schedulers.background import BackgroundScheduler
     _sync_sched = BackgroundScheduler(timezone="Europe/Moscow")
     _sync_sched.add_job(lambda: __import__("sync").sync_all(), "cron", hour=6, minute=0)
+    # Самопочинка (27.12.2026): дни без продаж, пропущенные остатки, раз в неделю
+    # 30 дней продаж заново. Если чинить нечего, это несколько быстрых запросов к SQLite.
+    _sync_sched.add_job(lambda: __import__("sales_docs").maintain("schedule"),
+                        "cron", hour="0,3,7,10,13,16,19,22", minute=20)
     _sync_sched.start()
 
 # --- read-only Postgres mirror access (len* tables) ---
@@ -2496,6 +2500,13 @@ def serve_frontend(full_path: str):
 try: import rebuild_history as _rbh; _rbh.attach(app)
 except Exception as _e: print("rebuild_history attach failed:", _e)
     
+
+# --- sales_docs: цены и продажи напрямую из МойСклада, самопочинка дыр (27.12.2026) ---
+try:
+    import sales_docs as _sdocs
+    _sdocs.attach(app)
+    if SYNC_ENABLED: _sdocs.start_background()
+except Exception as _e: print("sales_docs attach failed:", _e)
 
 # --- paris: остатки Shopify (Париж) + подсортировка ---
 try: import paris as _prs; _prs.attach(app)

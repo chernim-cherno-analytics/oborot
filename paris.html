@@ -215,7 +215,7 @@ const PT_PID = "paris-transfer";
 const NEW_DAYS = 30;   // новинка = появилась в стоке за последние N дней
 const CATEGORIES = {
   "Верхняя одежда": ["бомбер","куртка","тренч","пальто","ветровка","олимпийка","комбинезон","фрак","меховой пиджак","trench","bomber","jacket","coat"],
-  "Костюмы": ["пиджак","жилет-галстук","корсетный жилет"],
+  "Костюмы": ["пиджак","жилет-галстук","корсетный жилет","жилетка"],
   "Брюки": ["брюки","спортивные брюки","trousers","pants"],
   "Рубашки": ["рубашка","рубашка-оригами","shirt"],
   "Свитера": ["свитер","sweater"],
@@ -226,7 +226,7 @@ const CATEGORIES = {
   "Джинсы": ["джинсы","jeans"],
   "Сумки": ["сумка","клатч","рюкзак","bag","clutch","backpack"],
   "Аксессуары": ["ремень","шарф","шапка","воротник","очки","belt","scarf","sunglasses"],
-  "Украшения": ["браслет","кольцо","подвеска","кафф","цепь","цепочка","сет из","серьга","bracelet","ring","pendant","necklace","cuff","earring"],
+  "Украшения": ["браслет","кольцо","колье","подвеска","кафф","цепь","цепочка","сет из","серьга","bracelet","ring","pendant","necklace","cuff","earring"],
   "Нижнее белье": ["боксер","боксёр","брифы","трусы","носки","boxer","briefs"],
   "Прочее": []
 };
@@ -665,5 +665,6 @@ function jse(s){ return String(s).replace(/\\/g,"\\\\").replace(/'/g,"\\'").repl
 document.getElementById("search").addEventListener("input",e=>{ Q=e.target.value.trim().toLowerCase(); render(); renderRuNew(); });
 loadAll();
 </script>
+<script src="/data-health.js" defer></script>
 </body>
 </html>

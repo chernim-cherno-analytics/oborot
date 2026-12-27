@@ -4,7 +4,8 @@ sync.py — автосинк данных МойСклад → SQLite сайта
 
 Остатки: НАПРЯМУЮ из МойСклад API (через rebuild_history.stock_on_date) —
 отчёт остатков зеркала LensSklad может отставать от реальности.
-Продажи/возвраты: из зеркала Postgres (LensSklad) — документы там свежие.
+Продажи/возвраты: тоже НАПРЯМУЮ из МойСклад API (с 03.08.2026). Склад и
+контрагент каждой строки пишутся в sales_detail (см. sales_docs.py, 27.12.2026).
 
 Пишет в те же таблицы и в том же формате, что ручные загрузчики:
   - stock_snapshots (date, sku_name, stock_qty)  — снапшот остатков на сегодня
@@ -14,6 +15,7 @@ sync.py — автосинк данных МойСклад → SQLite сайта
 
 import os
 import sqlite3
+import threading
 from datetime import date, datetime, timedelta
 
 PG_URL = os.environ.get("PG_URL", "")
@@ -26,6 +28,9 @@ SCHEMA = {
 }
 
 SALES_DAYS_BACK = int(os.environ.get("SYNC_DAYS_BACK", "3"))
+# Перезапись окна продаж идёт из ночного синка и из догрузки дыр (sales_docs):
+# чтение из МойСклада и запись окна делаем под одним замком.
+sales_lock = threading.RLock()
 MIN_STOCK_ROWS = 10   # защита: не пишем снапшот, если данных подозрительно мало
 
 
@@ -40,7 +45,7 @@ def get_pg():
 
 
 def get_sqlite():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -171,7 +176,11 @@ def _fetch_docs(pg, head_table: str, days_back: int):
     return [(r[0].isoformat(), str(r[1]), float(r[2] or 0), float(r[3] or 0)) for r in rows if r[1]]
 
 
-def _ms_fetch_sales_docs(entity: str, days_back: int):
+def _href_id(ref) -> str:
+    return (((ref or {}).get("meta") or {}).get("href") or "").split("?")[0].rsplit("/", 1)[-1]
+
+
+def _ms_fetch_sales_docs(entity: str, days_back: int, d_from: str = "", d_to: str = ""):
     """Документы продаж/возвратов НАПРЯМУЮ из МойСклад API (не из зеркала).
 
     Причина перехода 03.08.2026: у зеркала LensSklad позиции розничных чеков
@@ -179,16 +188,18 @@ def _ms_fetch_sales_docs(entity: str, days_back: int):
     и розница двух магазинов молча выпадала из аналитики с момента включения
     автосинка (15.07). Прямой запрос в МС убирает эту зависимость целиком.
 
-    Возвращает [(date, sku_name, qty, revenue_rub)], только проведённые документы.
+    Возвращает [(date, sku_name, qty, revenue_rub, склад, id контрагента)],
+    только проведённые документы. Период: d_from..d_to либо последние days_back дней.
     """
     import httpx
     import rebuild_history as rh
-    cutoff = (date.today() - timedelta(days=days_back)).isoformat()
+    cutoff = d_from or (date.today() - timedelta(days=days_back)).isoformat()
+    flt = f"moment>={cutoff} 00:00:00" + (f";moment<={d_to} 23:59:59" if d_to else "")
     out = []
     offset = 0
     while True:
         r = rh._ms_get(f"{rh.MS_API_BASE}/entity/{entity}",
-                       params={"filter": f"moment>={cutoff} 00:00:00",
+                       params={"filter": flt, "order": "moment,asc",
                                "expand": "positions.assortment",
                                "limit": 50, "offset": offset})
         docs = r.json().get("rows", [])
@@ -198,6 +209,9 @@ def _ms_fetch_sales_docs(entity: str, days_back: int):
             d = (doc.get("moment") or "")[:10]
             if not d:
                 continue
+            _sid = _href_id(doc.get("store"))
+            store = rh.TRADE_STORES.get(_sid, _sid)
+            agent = _href_id(doc.get("agent"))
             posmeta = doc.get("positions") or {}
             pos = posmeta.get("rows") or []
             total = int((posmeta.get("meta") or {}).get("size") or len(pos))
@@ -211,31 +225,52 @@ def _ms_fetch_sales_docs(entity: str, days_back: int):
                 qty = float(p.get("quantity") or 0)
                 price = float(p.get("price") or 0)          # копейки
                 disc = float(p.get("discount") or 0)         # проценты
-                out.append((d, nm, qty, price * qty * (1 - disc / 100.0) / 100.0))
+                out.append((d, nm, qty, price * qty * (1 - disc / 100.0) / 100.0,
+                            store, agent))
         if len(docs) < 50:
             break
         offset += 50
     return out
 
 
-def sync_sales(dry: bool = False, days_back: int = SALES_DAYS_BACK):
+def fetch_period(d_from: str, d_to: str):
+    """(продажи, возвраты) за период, только чтение."""
+    sales = _ms_fetch_sales_docs("demand", 0, d_from, d_to)
+    sales += _ms_fetch_sales_docs("retaildemand", 0, d_from, d_to)
+    returns = _ms_fetch_sales_docs("salesreturn", 0, d_from, d_to)
+    returns += _ms_fetch_sales_docs("retailsalesreturn", 0, d_from, d_to)
+    return sales, returns
+
+
+def sync_sales(dry: bool = False, days_back: int = SALES_DAYS_BACK,
+               d_from: str = "", d_to: str = "", allow_empty: bool = False):
+    """Перечитать и перезаписать окно продаж: последние days_back дней либо
+    период d_from..d_to (догрузка дыр, 27.12.2026)."""
+    with sales_lock:
+        return _sync_sales_locked(dry, days_back, d_from, d_to, allow_empty)
+
+
+def _sync_sales_locked(dry, days_back, d_from, d_to, allow_empty):
+    win_cutoff = d_from or (date.today() - timedelta(days=days_back)).isoformat()
+    win_end = d_to or "9999-12-31"
+    period = (d_from, d_to) if d_from else ()
     # Продажи: отгрузки (в т.ч. интернет-магазин/маркетплейсы) + розничные чеки.
-    sales = _ms_fetch_sales_docs("demand", days_back)
-    retail = _ms_fetch_sales_docs("retaildemand", days_back)
+    sales = _ms_fetch_sales_docs("demand", days_back, *period)
+    retail = _ms_fetch_sales_docs("retaildemand", days_back, *period)
     retail_rows = len(retail)
     sales += retail
     # Защита от пустого окна: если МС не вернул НИ ОДНОЙ продажи за days_back
     # дней — это почти наверняка сбой (токен/сеть), а не реальность. Не
     # перезаписываем окно нулями.
-    if not sales:
+    if not sales and not allow_empty:
         raise RuntimeError(f"МойСклад: за {days_back} дн. не получено ни одной продажи — окно не перезаписано")
     returns_error = None
     returns = []
     try:
-        returns = _ms_fetch_sales_docs("salesreturn", days_back)
+        returns = _ms_fetch_sales_docs("salesreturn", days_back, *period)
         # Розничные возвраты раньше не учитывались вовсе (в зеркале их позиции
         # были пусты) — теперь берём напрямую.
-        returns += _ms_fetch_sales_docs("retailsalesreturn", days_back)
+        returns += _ms_fetch_sales_docs("retailsalesreturn", days_back, *period)
     except Exception as e:
         # Не глотаем молча: сбой возвратов помечается в результате и в Телеграме,
         # возвраты за окно в этом случае НЕ трогаем (см. guard ниже).
@@ -244,7 +279,7 @@ def sync_sales(dry: bool = False, days_back: int = SALES_DAYS_BACK):
         print(f"sync_sales: возвраты НЕ синхронизированы: {e}")
 
     agg = {}
-    for d, sku, qty, rev in sales:
+    for d, sku, qty, rev, *_ in sales:
         k = (d, sku)
         cur_q, cur_r = agg.get(k, (0.0, 0.0))
         agg[k] = (cur_q + qty, cur_r + rev)
@@ -255,7 +290,7 @@ def sync_sales(dry: bool = False, days_back: int = SALES_DAYS_BACK):
     # оставлял только последний возврат дня по SKU, остальные молча терялись
     # (нетто-выручка и оборачиваемость завышались). Регрессия с 03.08.2026.
     ragg = {}
-    for d, sku, qty, rev in returns:
+    for d, sku, qty, rev, *_ in returns:
         k = (d, sku)
         cur_q, cur_r = ragg.get(k, (0.0, 0.0))
         ragg[k] = (cur_q + qty, cur_r + rev)
@@ -276,9 +311,25 @@ def sync_sales(dry: bool = False, days_back: int = SALES_DAYS_BACK):
     # раньше день, в котором ВСЕ документы удалили/распровели в МойСкладе,
     # не попадал в выборку, DELETE для него не выполнялся — и стёртые продажи
     # оставались в sales_data навсегда (фантомная выручка в отчётах).
-    win_cutoff = (date.today() - timedelta(days=days_back)).isoformat()
+    win = (win_cutoff, win_end)
     lite = get_sqlite()
-    lite.execute("DELETE FROM sales_data WHERE date >= ? AND doc_type='sale'", (win_cutoff,))
+
+    def _net():
+        return round(lite.execute(
+            "SELECT COALESCE(SUM(CASE WHEN doc_type='sale' THEN revenue ELSE -revenue END),0) "
+            "FROM sales_data WHERE date >= ? AND date <= ?", win).fetchone()[0])
+
+    net_before = _net()
+    # Догрузка широкого периода: если МойСклад отдал меньше половины уже
+    # записанной выручки, это неполный ответ, а не правки. Ничего не трогаем.
+    old_gross = lite.execute("SELECT COALESCE(SUM(revenue),0) FROM sales_data "
+                             "WHERE date >= ? AND date <= ? AND doc_type='sale'", win).fetchone()[0]
+    new_gross = sum(r for _, r in agg.values())
+    if (d_from or days_back > 7) and old_gross > 0 and new_gross < old_gross * 0.5:
+        lite.close()
+        raise RuntimeError(f"МойСклад отдал {round(new_gross)} ₽ продаж против записанных "
+                           f"{round(old_gross)} ₽ с {win_cutoff}: период не перезаписан")
+    lite.execute("DELETE FROM sales_data WHERE date >= ? AND date <= ? AND doc_type='sale'", win)
     lite.executemany(
         "INSERT OR REPLACE INTO sales_data (date, sku_name, qty, revenue, doc_type) "
         "VALUES (?, ?, ?, ?, 'sale')",
@@ -287,14 +338,19 @@ def sync_sales(dry: bool = False, days_back: int = SALES_DAYS_BACK):
     if returns_error is None:
         # Возвраты трогаем только при успешной выборке — иначе окно очистилось
         # бы впустую и возвраты за 3 дня исчезли бы из отчётов.
-        lite.execute("DELETE FROM sales_data WHERE date >= ? AND doc_type='return'", (win_cutoff,))
+        lite.execute("DELETE FROM sales_data WHERE date >= ? AND date <= ? AND doc_type='return'", win)
         lite.executemany(
             "INSERT OR REPLACE INTO sales_data (date, sku_name, qty, revenue, doc_type) "
             "VALUES (?, ?, ?, ?, 'return')",
             [(d, sku, q, r) for (d, sku), (q, r) in ragg.items()]
         )
+    import sales_docs
+    sales_docs.write_detail(lite, win_cutoff, win_end, sales,
+                            returns if returns_error is None else None)
+    net_after = _net()
     lite.commit(); lite.close()
-    out = {"sales_days": dates_sales, "sales_rows": len(agg),
+    out = {"net_before": net_before, "net_after": net_after,
+           "sales_days": dates_sales, "sales_rows": len(agg),
            "returns_days": dates_ret, "returns_rows": len(ragg),
            "retail_rows": retail_rows, "source": "moysklad-direct"}
     if returns_error:
