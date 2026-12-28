@@ -349,10 +349,13 @@ def _rebuild_analytics_json_inner(conn):
         sea = {"winter": 0, "spring": 0, "summer": 0, "autumn": 0}
         for d, (v, q) in sales_dmap.items():
             if d >= w_cutoff:
-                nr += v; nq += q; sea[season(d)] += v
+                nr += v; nq += q
             i = _chart_bucket(d)
             if i is not None and i in instock:  # instock содержит только окно
                 nris += v; nqis += q
+                # Сезон (решение Влада 28.12): выручка тех же дней «в стоке»,
+                # что и в знаменателе sea_days. Раньше сюда шла вся выручка сезона.
+                sea[season(dates[i])] += v
         ap = nr / nq if nq > 0 else 0
         chart = _bucketize({d: vq[0] for d, vq in sales_dmap.items()})
         return {"dis": dis, "sea_days": sea_days, "nq": nq, "nr": nr, "ap": ap,
@@ -446,11 +449,12 @@ def _rebuild_analytics_json_inner(conn):
     #   2 = dis в календарных днях (аудит 18.08, отменено),
     #   3 = chart по интервалам сетки (21.08),
     #   4 = ревизия 23.08: окно 2 года, dis по датам сетки (день за днём),
-    #       числитель turn выровнен со днями «в стоке» (nris/nqis), orphans.
+    #       числитель turn выровнен со днями «в стоке» (nris/nqis), orphans,
+    #   5 = 28.12: сезоны считаются по выручке дней «в стоке», как и turn.
     # Валидация /api/turnover-data выбрасывает кэши со старой меткой, чтобы
     # после деплоя не отдавался старый файл.
     with open(ttmp, "w", encoding="utf-8") as tf:
-        tf.write('{"dwv":4,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
+        tf.write('{"dwv":5,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
         tf.write(dates_json)
         tf.write(',"orphans":'); tf.write(json.dumps(orphans, ensure_ascii=False, separators=(",", ":")))
         tf.write(',"skus":'); tf.write(json.dumps(skus_turnover, ensure_ascii=False, separators=(",", ":")))
@@ -1286,7 +1290,7 @@ def get_turnover_data():
                     _sample = _j.load(_f)
                 _skus = _sample.get("skus", {})
                 _first = next(iter(_skus.values()), {}) if _skus else {}
-                _turnover_valid["ok"] = (_sample.get("dwv") == 4) and not (
+                _turnover_valid["ok"] = (_sample.get("dwv") == 5) and not (
                     _skus and ("dis" not in _first or "nq" not in _first
                                or "nris" not in _first))
                 _turnover_valid["mtime"] = _mtime

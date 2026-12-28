@@ -35,6 +35,8 @@ CHUNK_DAYS = 10                  # одна порция догрузки
 REPAIR_KEY = "repair_2026_12_27"
 REPAIR_FROM = "2026-08-26"       # за 4 дня до первой дыры
 
+DAILY_GRID_DAYS = 740            # окно оборачиваемости (2 года) с запасом: остатки за каждый день
+
 PRICES_PATH = "/data/ms_prices.json"
 
 _maint_lock = threading.Lock()
@@ -209,7 +211,14 @@ def fill_stock_day(d: str) -> int:
         nd = conn.execute("SELECT MIN(date) FROM stock_snapshots WHERE date>?", (d,)).fetchone()[0]
         pos = lambda x: {r[0] for r in conn.execute(
             "SELECT sku_name FROM stock_snapshots WHERE date=? AND stock_qty>0", (x,))} if x else set()
-        gone = pos(pd) - set(totals) - pos(nd)
+        before, after = pos(pd), pos(nd)
+        gone = before - set(totals) - after
+        if nd:
+            # МойСклад отдаёт прошлые остатки под СЕГОДНЯШНИМ именем карточки.
+            # Имя, которого нет ни на дату до, ни на дату после, это позже
+            # переименованный товар: его продажи тех дней лежат под старым именем,
+            # и новое имя получило бы дни «в стоке» без выручки. Не пишем.
+            totals = {n: q for n, q in totals.items() if n in before or n in after}
         now = datetime.now().isoformat()
         conn.executemany(
             "INSERT OR IGNORE INTO stock_snapshots (date, sku_name, stock_qty, uploaded_at) VALUES (?,?,?,?)",
@@ -301,6 +310,23 @@ def maintain(trigger="startup"):
             except Exception as e:
                 problems.append(f"остатки за {d}: {e}")
                 break
+
+        # 3а. Остатки за КАЖДЫЙ день окна оборачиваемости (решение Влада 28.12).
+        #     До 20.07.2025 история лежала по понедельникам: выручка бралась за
+        #     неделю, а день засчитывался один, и старые позиции завышались.
+        #     Существующие даты не трогаем, дописываем только недостающие.
+        if not problems:
+            todo = stock_gaps(DAILY_GRID_DAYS)
+            for n, d in enumerate(todo, 1):
+                state["phase"] = f"остатки по дням: {n} из {len(todo)} ({d})"
+                try:
+                    fill_stock_day(d)
+                    changed = True
+                except Exception as e:
+                    problems.append(f"остатки за {d}: {e}")
+                    break
+            if todo and not problems:
+                _log(f"остатки по дням дописаны: {len(todo)} дат, {todo[0]} - {todo[-1]}")
 
         # 4. Раз в неделю перечитываем 30 дней: документы правят задним числом.
         lw = meta_get("last_wide")
