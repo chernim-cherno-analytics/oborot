@@ -270,7 +270,7 @@
       <thead>
         <tr>
           <th>Название</th>
-          <th title="Сколько дней за последний год остаток был 3 шт и больше">Дней<br><span class="sub">в стоке за год</span></th>
+          <th title="Сколько дней за последний год остаток был 3 шт и больше">Дней<br><span class="sub">в стоке, год</span></th>
           <th>Ср. цена<br><span class="sub">продажи</span></th>
           <th title="Выручка за последние 365 дней в дни, когда вещь была в наличии, делённая на число этих дней">Оборач.<br><span class="sub">₽/день, год</span></th>
           <th title="Последние 90 дней против тех же дней год назад. Берутся только дни, когда вещь была в наличии в оба года. На оборачиваемость не влияет. Серым: разница может быть случайной">К прошл. году<br><span class="sub">90 дней</span></th>
@@ -305,7 +305,7 @@
       <thead>
         <tr>
           <th>Название</th>
-          <th title="Сколько дней за последний год остаток был 3 шт и больше">Дней<br><span class="sub">в стоке за год</span></th>
+          <th title="Сколько дней за последний год остаток был 3 шт и больше">Дней<br><span class="sub">в стоке, год</span></th>
           <th>Ср. цена<br><span class="sub">продажи</span></th>
           <th title="Выручка за последние 365 дней в дни, когда вещь была в наличии, делённая на число этих дней">Оборач.<br><span class="sub">₽/день, год</span></th>
           <th title="Последние 90 дней против тех же дней год назад. Берутся только дни, когда вещь была в наличии в оба года. На оборачиваемость не влияет. Серым: разница может быть случайной">К прошл. году<br><span class="sub">90 дней</span></th>
@@ -578,7 +578,7 @@ function compute() {
       const sqty=skNq>0&&skNr>0?skNq*(skSea[s]||0)/skNr:0;
       ord[s]=si>0?Math.round(sqty/si*SEASON_DAYS[s]):0;
     }
-    computed[base]={dis,dis2:(sk.dis2!=null)?sk.dis2:dis,old:!!sk.old,yoy:sk.yoy||null,turn,sea,cs,sup,zat,defq,defp,ord,ap:skAp,nr:skNr,nq:skNq,dsq,chart:sk.chart||[]};
+    computed[base]={sea2:sk.sea2||[],dis,dis2:(sk.dis2!=null)?sk.dis2:dis,old:!!sk.old,yoy:sk.yoy||null,turn,sea,cs,sup,zat,defq,defp,ord,ap:skAp,nr:skNr,nq:skNq,dsq,chart:sk.chart||[]};
   }
 }
 
@@ -669,6 +669,7 @@ function realDisc(ap, base){
 // 10+ проданных год назад и 20+ за оба периода; иначе процент ничего не значит.
 // Серым: разница штук не больше 2·√(сумма штук), то есть может быть случайной.
 const YOY_MIN_DAYS=30, YOY_MIN_OLD=10, YOY_MIN_SUM=20;
+function yoyBase(y){ return !!y&&y.n>=YOY_MIN_DAYS&&y.q0>=YOY_MIN_OLD&&y.q1+y.q0>=YOY_MIN_SUM&&y.r0>0; }
 function yoyCell(y, note){
   const dash=t=>`<span style="opacity:.3;cursor:help" title="${esc(t)}">—</span>`;
   if(!y||!y.n||y.n<YOY_MIN_DAYS) return dash(`Не с чем сравнить: общих дней в наличии ${y?y.n||0:0}, нужно ${YOY_MIN_DAYS}`);
@@ -680,13 +681,18 @@ function yoyCell(y, note){
   const t=`${fmt(y.r1)} ₽/день сейчас, ${fmt(y.r0)} год назад. ${fmt(y.q1)} и ${fmt(y.q0)} шт за ${y.n} общих дней в наличии${note?". "+note:""}${noise?". Разница может быть случайной":""}`;
   return `<span style="font-weight:700;color:${c};cursor:help" title="${esc(t)}">${p>0?'+':(p<0?'−':'')}${Math.abs(p)}%</span>`;
 }
-// Модель: складываем цвета, у которых хватает общих дней
+// Модель: складываем только цвета, которые сравнимы сами по себе. Иначе цвет без
+// продаж год назад (хвост партии) рисует модели рост в несколько раз.
 function modelYoy(members){
-  const ok=members.map(b=>computed[b].yoy).filter(y=>y&&y.n>=YOY_MIN_DAYS);
+  const ok=members.map(b=>computed[b].yoy).filter(yoyBase);
   if(!ok.length) return {y:null,note:""};
   const y={n:Math.max(...ok.map(a=>a.n)),r1:0,r0:0,q1:0,q0:0};
   for(const a of ok){ y.r1+=a.r1; y.r0+=a.r0; y.q1+=a.q1; y.q0+=a.q0; }
   return {y,note:`Сравнимых цветов: ${ok.length} из ${members.length}`};
+}
+// Сезон: бледным, если за год в этом сезоне меньше 14 дней в наличии и взято 2 года
+function seaCell(d,s){
+  return (d.sea2||[]).includes(s)?`<span style="opacity:.5;cursor:help" title="За последний год в этом сезоне в наличии меньше 14 дней, взято за 2 года">${fmt(d.sea[s])}</span>`:fmt(d.sea[s]);
 }
 function oldMark(d){
   return d.old?`<div style="font-size:9px;opacity:.6;margin-top:2px;cursor:help" title="За последний год в наличии меньше 14 дней, поэтому посчитано за 2 года">давно не было</div>`:"";
@@ -724,10 +730,10 @@ function render() {
         <td class="nb">${priceCell(base,d.ap)}</td>
         <td class="nb nbig">${fmt(d.turn)}${oldMark(d)}</td>
         <td class="nb">${yoyCell(d.yoy)}</td>
-        <td class="nb">${fmt(d.sea.winter)}</td>
-        <td class="nb">${fmt(d.sea.spring)}</td>
-        <td class="nb">${fmt(d.sea.summer)}</td>
-        <td class="nb">${fmt(d.sea.autumn)}</td>
+        <td class="nb">${seaCell(d,"winter")}</td>
+        <td class="nb">${seaCell(d,"spring")}</td>
+        <td class="nb">${seaCell(d,"summer")}</td>
+        <td class="nb">${seaCell(d,"autumn")}</td>
         <td class="nb nbig">${fmt(d.cs)}</td>
         <td class="nb">${d.sup!==null?d.sup+" дн"+(d.sup>0?"<div style='font-size:9px;opacity:.55;margin-top:2px'>до "+new Date(Date.now()+d.sup*86400000).toLocaleDateString("ru-RU",{day:"2-digit",month:"2-digit",year:"2-digit"})+"</div>":""):"—"}</td>
         <td><div class="zbar"><div class="zfill" style="width:${Math.min(d.zat||0,100)}%;background:${zc}"></div><div class="ztxt" style="color:${zt}">${zl}</div></div></td>
@@ -1009,10 +1015,10 @@ function renderModels(q){
         <td class="nb">${md.ap>0?fmt(md.ap)+" ₽":"—"}</td>
         <td class="nb nbig">${md.nr>0?fmt(md.turn):"—"}${oldMark(md)}</td>
         <td class="nb">${yoyCell(md.yoy)}</td>
-        <td class="nb">${fmt(md.sea.winter)}</td>
-        <td class="nb">${fmt(md.sea.spring)}</td>
-        <td class="nb">${fmt(md.sea.summer)}</td>
-        <td class="nb">${fmt(md.sea.autumn)}</td>
+        <td class="nb">${seaCell(md,"winter")}</td>
+        <td class="nb">${seaCell(md,"spring")}</td>
+        <td class="nb">${seaCell(md,"summer")}</td>
+        <td class="nb">${seaCell(md,"autumn")}</td>
         <td class="nb nbig">${fmt(md.cs)}</td>
         <td class="nb">${md.sup!==null?md.sup+" дн":"—"}</td>
         <td><div class="zbar" style="width:52px;height:16px"><div class="zfill" style="width:${Math.min(md.zat||0,100)}%;background:${szc}"></div><div class="ztxt" style="color:${szt};font-size:9px">${szl}</div></div></td>
@@ -1064,10 +1070,10 @@ function renderArchive() {
       <td class="nb">${priceCell(base,d.ap)}</td>
       <td class="nb nbig">${fmt(d.turn)}${oldMark(d)}</td>
       <td class="nb">${yoyCell(d.yoy)}</td>
-      <td class="nb">${fmt(d.sea.winter)}</td>
-      <td class="nb">${fmt(d.sea.spring)}</td>
-      <td class="nb">${fmt(d.sea.summer)}</td>
-      <td class="nb">${fmt(d.sea.autumn)}</td>
+      <td class="nb">${seaCell(d,"winter")}</td>
+      <td class="nb">${seaCell(d,"spring")}</td>
+      <td class="nb">${seaCell(d,"summer")}</td>
+      <td class="nb">${seaCell(d,"autumn")}</td>
       <td class="nb nbig">${fmt(d.cs)}</td>
       <td class="nb">${d.sup!==null?d.sup+" дн":"—"}</td>
       <td><div class="zbar"><div class="zfill" style="width:${Math.min(d.zat||0,100)}%;background:${zc}"></div><div class="ztxt" style="color:${zt}">${zl}</div></div></td>

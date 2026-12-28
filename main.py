@@ -466,6 +466,16 @@ def _rebuild_analytics_json_inner(conn):
             if m["dis"] < TURNOVER_MIN_DAYS and dis2 > m["dis"]:
                 m = m2; m["old"] = 1       # «давно не было»: считаем за 2 года
                 old_bases.add(base)
+            else:
+                # Сезон, в котором за год вещь была в наличии меньше 14 дней,
+                # берётся за 2 года (то же правило): иначе одна продажа или
+                # возврат за пару дней давали тысячи или минус в колонке.
+                two = [s for s in m["sea"] if m["sea_days"][s] < TURNOVER_MIN_DAYS
+                       and m2["sea_days"][s] > m["sea_days"][s]]
+                for s in two:
+                    m["sea"][s] = m2["sea"][s]; m["sea_days"][s] = m2["sea_days"][s]
+                if two:
+                    m["sea2"] = two
             m["dis2"] = dis2               # дни в наличии за 2 года: отличить новинку
             m["yoy"] = _yoy(dm, sales, consignment.get(base, {}))
             m["cs"] = int(dm.get(latest, 0))
@@ -528,11 +538,12 @@ def _rebuild_analytics_json_inner(conn):
     #   4 = ревизия 23.08: окно 2 года, dis по датам сетки (день за днём),
     #       числитель turn выровнен со днями «в стоке» (nris/nqis), orphans,
     #   5 = 28.12: сезоны считаются по выручке дней «в стоке», как и turn,
-    #   6 = 28.12: окно 365 дней, old/dis2 («давно не было»), yoy («к прошлому году»).
+    #   6, 7 = 28.12: окно 365 дней, old/dis2 («давно не было»), yoy («к прошлому году»),
+    #       sea2: сезоны, взятые за 2 года.
     # Валидация /api/turnover-data выбрасывает кэши со старой меткой, чтобы
     # после деплоя не отдавался старый файл.
     with open(ttmp, "w", encoding="utf-8") as tf:
-        tf.write('{"dwv":6,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
+        tf.write('{"dwv":7,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
         tf.write(dates_json)
         tf.write(',"orphans":'); tf.write(json.dumps(orphans, ensure_ascii=False, separators=(",", ":")))
         tf.write(',"skus":'); tf.write(json.dumps(skus_turnover, ensure_ascii=False, separators=(",", ":")))
@@ -1368,7 +1379,7 @@ def get_turnover_data():
                     _sample = _j.load(_f)
                 _skus = _sample.get("skus", {})
                 _first = next(iter(_skus.values()), {}) if _skus else {}
-                _turnover_valid["ok"] = (_sample.get("dwv") == 6) and not (
+                _turnover_valid["ok"] = (_sample.get("dwv") == 7) and not (
                     _skus and ("dis" not in _first or "nq" not in _first
                                or "nris" not in _first))
                 _turnover_valid["mtime"] = _mtime
