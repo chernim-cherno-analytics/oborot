@@ -213,12 +213,12 @@ def test_yandex_and_history_backfill():
 
 
 def test_turnover_formula():
-    """Оборачиваемость: выручка дней «в стоке» / число этих дней, dwv 5."""
+    """Оборачиваемость: выручка дней «в стоке» / число этих дней, dwv 6."""
     with Env() as e:
         e.seed()
         c = main.get_db(); main.rebuild_analytics_json(c); c.close()
         t = json.load(open(main.TURNOVER_JSON_PATH))
-        assert t["dwv"] == 5 and t["skus"]["Рубашка"]["dis"] == 59 and t["skus"]["Рубашка"]["nris"] == 5900
+        assert t["dwv"] == 6 and t["skus"]["Рубашка"]["dis"] == 59 and t["skus"]["Рубашка"]["nris"] == 5900
 
 
 def test_season_uses_in_stock_revenue_only():
@@ -253,6 +253,54 @@ def test_weekly_grid_becomes_daily():
         assert sd.maintain()["ok"], sd.state
         s = json.load(open(main.TURNOVER_JSON_PATH))["skus"]["Рубашка"]
         assert s["dis"] == 249 and s["nris"] / s["dis"] == 100, s
+
+
+def _build(e, stock, sales, detail=()):
+    e.ex("INSERT INTO stock_snapshots (date,sku_name,stock_qty,uploaded_at) VALUES (?,?,?,'x')", stock)
+    e.ex("INSERT INTO sales_data (date,sku_name,qty,revenue,doc_type) VALUES (?,?,?,?,?)", sales)
+    c = main.get_db(); sd.ensure_tables(c)
+    c.executemany("INSERT INTO sales_detail (date,sku_name,doc_type,store,agent,qty,revenue) VALUES (?,?,?,?,?,?,?)", detail)
+    c.commit(); main.rebuild_analytics_json(c); c.close()
+    return json.load(open(main.TURNOVER_JSON_PATH))
+
+
+def test_year_window_and_long_absent():
+    """Окно год; вещь, которой за год почти не было, считается за 2 года с пометкой."""
+    with Env() as e:
+        t = _build(e, [(D(n), "Майка (M)", 10) for n in range(0, 500)] +
+                      [(D(n), "Плащ (M)", 5 if n >= 395 or n < 5 else 0) for n in range(0, 500)] +
+                      [(D(n), "Новинка (M)", 5) for n in range(0, 6)],
+                   [(D(n), "Майка (M)", 1, 100 if n < 365 else 900, "sale") for n in range(0, 500)] +
+                   [(D(n), "Плащ (M)", 1, 700, "sale") for n in range(395, 500)])
+        m, p, n = (t["skus"][k] for k in ("Майка", "Плащ", "Новинка"))
+        assert t["window_days"] == 365 and m["dis"] == 365 and m["nris"] == 36500 and "old" not in m
+        assert m["dis2"] == 500
+        assert p["old"] == 1 and p["dis"] == 110 and p["nris"] == 105 * 700, p["dis"]
+        assert t["skus"]["Плащ (M)"]["dis"] == 110, "размер в том же окне, что и вещь"
+        assert "old" not in n and n["dis"] == n["dis2"] == 6
+
+
+def test_yoy_same_days_in_stock_only():
+    """«Заяц»: сравниваются только дни, когда вещь была в наличии в оба года."""
+    with Env() as e:
+        # сейчас в наличии последние 40 дней; год назад все 90, но активно продавалась 41-90 дней назад
+        t = _build(e, [(D(n), "Ремень", 50 if n < 40 else 0) for n in range(0, 100)] +
+                      [(D(n), "Ремень", 5) for n in range(360, 460)],
+                   [(D(n), "Ремень", 2, 200, "sale") for n in range(0, 40)] +
+                   [(D(365 + n), "Ремень", 1, 100, "sale") for n in range(0, 20)] +
+                   [(D(365 + n), "Ремень", 9, 900, "sale") for n in range(41, 90)])
+        assert t["skus"]["Ремень"]["yoy"] == {"n": 40, "r1": 200.0, "r0": 50.0, "q1": 80.0, "q0": 20.0}
+
+
+def test_yoy_skips_lamoda_batch_return():
+    with Env() as e:
+        A = main.LAMODA_AGENT
+        t = _build(e, [(D(n), "Брюки", 50) for n in range(0, 460)],
+                   [(D(n), "Брюки", 1, 100, "sale") for n in range(0, 460)] + [(D(30), "Брюки", 12, 9000, "return")],
+                   [(D(30), "Брюки", "return", "OTK", A, 10, 8000), (D(30), "Брюки", "return", "Интернет-магазин", A, 2, 1000)])
+        y = t["skus"]["Брюки"]["yoy"]
+        assert y["n"] == 90 and y["q1"] == 88 and y["r1"] == round(8000 / 90, 1), y   # обычный возврат остаётся
+        assert t["skus"]["Брюки"]["nris"] == 36500 - 9000, "сама оборачиваемость не меняется"
 
 
 if __name__ == "__main__":
