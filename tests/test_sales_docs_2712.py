@@ -309,6 +309,26 @@ def test_yoy_same_days_in_stock_only():
         assert t["skus"]["Ремень"]["yoy"] == {"n": 40, "r1": 200.0, "r0": 50.0, "q1": 80.0, "q0": 20.0}
 
 
+def test_sale_discounts_are_separate():
+    import asyncio
+    from fastapi import HTTPException
+    run = lambda c: asyncio.run(c)
+    with Env():
+        main._init_discounts()
+        run(main.set_discount({"sku_base": "Плащ", "discount": 30}))
+        run(main.set_sale_discount({"sku_base": "Плащ", "discount": 45}))
+        run(main.set_sale_discount({"sku_base": "Ремень", "discount": 0}))
+        run(main.set_discounts_bulk({"discounts": {"Плащ": 20}}))   # кнопка «Дефолтные скидки»
+        assert main.get_discounts() == {"Плащ": 20} and main.get_sale_discounts() == {"Плащ": 45, "Ремень": 0}
+        run(main.set_sale_discount({"sku_base": "Плащ", "discount": None}))
+        assert main.get_sale_discounts() == {"Ремень": 0}
+        for bad in ({"sku_base": "", "discount": 5}, {"sku_base": "Х", "discount": 100},
+                    {"sku_base": "Х", "discount": "nan"}, {"sku_base": "Х", "discount": "abc"}):
+            try: run(main.set_sale_discount(bad)); assert False, bad
+            except HTTPException as ex: assert ex.status_code == 400
+        assert main.get_sale_discounts() == {"Ремень": 0}
+
+
 def test_yoy_skips_lamoda_batch_return():
     with Env() as e:
         A = main.LAMODA_AGENT
