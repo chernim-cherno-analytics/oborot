@@ -162,7 +162,10 @@ def test_stock_fill_zero_rule():
         # «Распродано» после дыры исчезло: ноль пишем.
         e.ex("INSERT INTO stock_snapshots (date,sku_name,stock_qty,uploaded_at) VALUES (?,?,?,'x')",
              [(D(11), "Старое имя", 4), (D(9), "Старое имя", 4), (D(11), "Распродано", 4)])
+        e.ms.stock[D(10)]["Новое имя"] = 4
         sd.fill_stock_day(D(10))
+        assert e.q("SELECT COUNT(*) FROM stock_snapshots WHERE sku_name='Новое имя'") == [(0,)]
+        assert e.q("SELECT stock_qty FROM stock_snapshots WHERE date=? AND sku_name='Рубашка (M)'", D(10)) == [(10.0,)]
         assert e.q("SELECT stock_qty FROM stock_snapshots WHERE date=? AND sku_name='Старое имя'", D(10)) == []
         assert e.q("SELECT stock_qty FROM stock_snapshots WHERE date=? AND sku_name='Распродано'", D(10)) == [(0.0,)]
 
@@ -209,13 +212,47 @@ def test_yandex_and_history_backfill():
         assert e.q("SELECT COUNT(*) FROM sales_data WHERE date<?", D(40)) == [(18,)]
 
 
-def test_formula_unchanged():
-    """Формула оборачиваемости не менялась: недельная сетка по-прежнему считается как раньше (dwv 4)."""
+def test_turnover_formula():
+    """Оборачиваемость: выручка дней «в стоке» / число этих дней, dwv 5."""
     with Env() as e:
         e.seed()
         c = main.get_db(); main.rebuild_analytics_json(c); c.close()
         t = json.load(open(main.TURNOVER_JSON_PATH))
-        assert t["dwv"] == 4 and t["skus"]["Рубашка"]["dis"] == 59 and t["skus"]["Рубашка"]["nris"] == 5900
+        assert t["dwv"] == 5 and t["skus"]["Рубашка"]["dis"] == 59 and t["skus"]["Рубашка"]["nris"] == 5900
+
+
+def test_season_uses_in_stock_revenue_only():
+    with Env() as e:
+        e.seed()
+        # «Пальто» было в наличии 10 дней, ещё одна продажа пришлась на день без остатка
+        e.ex("INSERT INTO stock_snapshots (date,sku_name,stock_qty,uploaded_at) VALUES (?,?,?,'x')",
+             [(D(n), "Пальто (S)", 5 if n >= 10 else 0) for n in range(0, 20)])
+        e.ex("INSERT INTO sales_data (date,sku_name,qty,revenue,doc_type) VALUES (?,?,?,?,'sale')",
+             [(D(15), "Пальто (S)", 1, 1000), (D(3), "Пальто (S)", 1, 9000)])
+        c = main.get_db(); main.rebuild_analytics_json(c); c.close()
+        s = json.load(open(main.TURNOVER_JSON_PATH))["skus"]["Пальто"]
+        assert s["dis"] == 10 and s["nris"] == 1000 and s["nr"] == 10000
+        assert sum(s["sea"].values()) == 1000 and sum(s["sea_days"].values()) == 10
+
+
+def test_weekly_grid_becomes_daily():
+    """Недельная сетка: выручка за 7 дней делилась на 1. После дозаписи дней делится на 7."""
+    with Env() as e:
+        e.seed()
+        old = [n for n in range(200, 249)]
+        for n in old:
+            e.ms.stock[D(n)] = dict({"Рубашка (M)": 10}, **{f"Т{i}": 5 for i in range(12)})
+        for n in range(59, 200): e.ms.stock[D(n)] = dict({f"Т{i}": 5 for i in range(12)}, **{"Рубашка (M)": 10})
+        e.ex("INSERT INTO stock_snapshots (date,sku_name,stock_qty,uploaded_at) VALUES (?,?,?,'x')",
+             [(D(n), s, q) for n in range(248, 58, -7) for s, q in e.ms.stock[D(n)].items()])
+        e.ex("INSERT INTO sales_data (date,sku_name,qty,revenue,doc_type) VALUES (?,?,?,?,'sale')",
+             [(D(n), "Рубашка (M)", 1, 100) for n in range(59, 249)])
+        c = main.get_db(); main.rebuild_analytics_json(c); c.close()
+        s = json.load(open(main.TURNOVER_JSON_PATH))["skus"]["Рубашка"]
+        assert s["nris"] / s["dis"] > 200, "старая ошибка должна воспроизводиться на недельной сетке"
+        assert sd.maintain()["ok"], sd.state
+        s = json.load(open(main.TURNOVER_JSON_PATH))["skus"]["Рубашка"]
+        assert s["dis"] == 249 and s["nris"] / s["dis"] == 100, s
 
 
 if __name__ == "__main__":
