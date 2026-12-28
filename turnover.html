@@ -260,9 +260,9 @@
   </div>
   <div class="table-outer">
     <table id="mt">
-      <colgroup><!-- 30 модулей u: имя 7 (правый край на линии 1/4 канона) + 1.5+2+2 + сезоны 1.5×4 + 1.5+2+1.5+2+2+1.25+1.25 -->
-        <col style="width:23.333%"><col style="width:5%"><col style="width:6.667%">
-        <col style="width:6.667%"><col style="width:5%"><col style="width:5%">
+      <colgroup><!-- 30 модулей u: имя 5.5 + 1.5+2+2 + к прошлому году 1.5 + сезоны 1.5×4 + 1.5+2+1.5+2+2+1.25+1.25 -->
+        <col style="width:18.333%"><col style="width:5%"><col style="width:6.667%">
+        <col style="width:6.667%"><col style="width:5%"><col style="width:5%"><col style="width:5%">
         <col style="width:5%"><col style="width:5%"><col style="width:5%">
         <col style="width:6.667%"><col style="width:5%"><col style="width:6.667%">
         <col style="width:5.833%"><col style="width:4.167%"><col style="width:5%">
@@ -270,9 +270,10 @@
       <thead>
         <tr>
           <th>Название</th>
-          <th>Дней<br><span class="sub">в стоке</span></th>
+          <th title="Сколько дней за последний год остаток был 3 шт и больше">Дней<br><span class="sub">в стоке за год</span></th>
           <th>Ср. цена<br><span class="sub">продажи</span></th>
-          <th>Оборач.<br><span class="sub">₽/день</span></th>
+          <th title="Выручка за последние 365 дней в дни, когда вещь была в наличии, делённая на число этих дней">Оборач.<br><span class="sub">₽/день, год</span></th>
+          <th title="Последние 90 дней против тех же дней год назад. Берутся только дни, когда вещь была в наличии в оба года. На оборачиваемость не влияет. Серым: разница может быть случайной">К прошл. году<br><span class="sub">90 дней</span></th>
           <th>Зима<br><span class="sub">₽/день</span></th>
           <th>Весна<br><span class="sub">₽/день</span></th>
           <th>Лето<br><span class="sub">₽/день</span></th>
@@ -286,7 +287,7 @@
           <th></th>
         </tr>
       </thead>
-      <tbody id="tb"><tr><td colspan="15" class="loading">Загружаю данные...</td></tr></tbody>
+      <tbody id="tb"><tr><td colspan="16" class="loading">Загружаю данные...</td></tr></tbody>
     </table>
   </div>
 
@@ -294,9 +295,9 @@
   <div id="archwrap" style="display:none">
   <div class="table-outer" style="max-height:50vh">
     <table id="at">
-      <colgroup><!-- 30 модулей u: имя 7 (правый край на линии 1/4 канона) + 1.5+2+2 + сезоны 1.5×4 + 1.5+2+1.5+2+2+1.25+1.25 -->
-        <col style="width:23.333%"><col style="width:5%"><col style="width:6.667%">
-        <col style="width:6.667%"><col style="width:5%"><col style="width:5%">
+      <colgroup><!-- 30 модулей u: имя 5.5 + 1.5+2+2 + к прошлому году 1.5 + сезоны 1.5×4 + 1.5+2+1.5+2+2+1.25+1.25 -->
+        <col style="width:18.333%"><col style="width:5%"><col style="width:6.667%">
+        <col style="width:6.667%"><col style="width:5%"><col style="width:5%"><col style="width:5%">
         <col style="width:5%"><col style="width:5%"><col style="width:5%">
         <col style="width:6.667%"><col style="width:5%"><col style="width:6.667%">
         <col style="width:5.833%"><col style="width:4.167%"><col style="width:5%">
@@ -304,9 +305,10 @@
       <thead>
         <tr>
           <th>Название</th>
-          <th>Дней<br><span class="sub">в стоке</span></th>
+          <th title="Сколько дней за последний год остаток был 3 шт и больше">Дней<br><span class="sub">в стоке за год</span></th>
           <th>Ср. цена<br><span class="sub">продажи</span></th>
-          <th>Оборач.<br><span class="sub">₽/день</span></th>
+          <th title="Выручка за последние 365 дней в дни, когда вещь была в наличии, делённая на число этих дней">Оборач.<br><span class="sub">₽/день, год</span></th>
+          <th title="Последние 90 дней против тех же дней год назад. Берутся только дни, когда вещь была в наличии в оба года. На оборачиваемость не влияет. Серым: разница может быть случайной">К прошл. году<br><span class="sub">90 дней</span></th>
           <th>Зима<br><span class="sub">₽/день</span></th>
           <th>Весна<br><span class="sub">₽/день</span></th>
           <th>Лето<br><span class="sub">₽/день</span></th>
@@ -320,7 +322,7 @@
           <th></th>
         </tr>
       </thead>
-      <tbody id="atb"><tr><td colspan="15" class="loading">Архив пуст</td></tr></tbody>
+      <tbody id="atb"><tr><td colspan="16" class="loading">Архив пуст</td></tr></tbody>
     </table>
   </div>
   </div>
@@ -399,7 +401,7 @@ async function saveDiscount(base, val){
 function defaultDiscount(d){
   if (!d) return null;
   if ((d.cs||0) <= 0) return null;               // нет остатка — нечего скидывать
-  if ((d.dis||0) < 30) return 10;                // новинка: меньше месяца в стоке
+  if ((d.dis2||0) < 30) return 10;               // новинка: меньше месяца в стоке за всё время (2 года)
   const turn = d.turn||0;
   const zat = (d.zat===null||d.zat===undefined) ? 999 : d.zat;  // нет продаж → как затоварка
   if (turn > 2000) return zat < 100 ? 15 : 20;   // топ продаж
@@ -496,7 +498,7 @@ async function loadHidden() {
 }
 
 async function loadStock() {
-  document.getElementById("tb").innerHTML=`<tr><td colspan="15" class="loading">Загружаю данные с сервера...</td></tr>`;
+  document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Загружаю данные с сервера...</td></tr>`;
   try {
     const [analyticsRes, turnoverRes] = await Promise.all([
       fetch("/api/analytics-data"), fetch("/api/turnover-data")
@@ -530,7 +532,7 @@ async function loadStock() {
     }
   } catch(e) {
     console.error("loadStock error:", e);
-    document.getElementById("tb").innerHTML=`<tr><td colspan="15" class="loading">Ошибка загрузки: ${e.message}</td></tr>`;
+    document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Ошибка загрузки: ${e.message}</td></tr>`;
   }
 }
 
@@ -576,7 +578,7 @@ function compute() {
       const sqty=skNq>0&&skNr>0?skNq*(skSea[s]||0)/skNr:0;
       ord[s]=si>0?Math.round(sqty/si*SEASON_DAYS[s]):0;
     }
-    computed[base]={dis,turn,sea,cs,sup,zat,defq,defp,ord,ap:skAp,nr:skNr,nq:skNq,dsq,chart:sk.chart||[]};
+    computed[base]={dis,dis2:(sk.dis2!=null)?sk.dis2:dis,old:!!sk.old,yoy:sk.yoy||null,turn,sea,cs,sup,zat,defq,defp,ord,ap:skAp,nr:skNr,nq:skNq,dsq,chart:sk.chart||[]};
   }
 }
 
@@ -661,6 +663,34 @@ function realDisc(ap, base){
   const t=p>0?('−'+p+'%'):(p===0?'0%':('+'+(-p)+'%'));
   return '<span style="font-weight:700;color:'+c+'">'+t+'</span>';
 }
+// ── «К прошлому году» (решение Влада 28.12.2026) ──
+// Последние 90 дней против тех же дней год назад, только дни, когда вещь была в
+// наличии в ОБА года (считает сервер, main._yoy). Показываем при 30+ общих днях,
+// 10+ проданных год назад и 20+ за оба периода; иначе процент ничего не значит.
+// Серым: разница штук не больше 2·√(сумма штук), то есть может быть случайной.
+const YOY_MIN_DAYS=30, YOY_MIN_OLD=10, YOY_MIN_SUM=20;
+function yoyCell(y, note){
+  const dash=t=>`<span style="opacity:.3;cursor:help" title="${esc(t)}">—</span>`;
+  if(!y||!y.n||y.n<YOY_MIN_DAYS) return dash(`Не с чем сравнить: общих дней в наличии ${y?y.n||0:0}, нужно ${YOY_MIN_DAYS}`);
+  if(y.q0<YOY_MIN_OLD||y.q1+y.q0<YOY_MIN_SUM||y.r0<=0)
+    return dash(`Мало продаж для сравнения: ${fmt(y.q1)} шт сейчас и ${fmt(y.q0)} шт год назад за ${y.n} общих дней`);
+  const p=Math.max(-100,Math.round((y.r1/y.r0-1)*100));
+  const noise=Math.abs(y.q1-y.q0)<=2*Math.sqrt(Math.max(0,y.q1)+y.q0);
+  const c=noise?'rgba(31,31,31,0.45)':(p>0?'#2a5c10':'#a00003');
+  const t=`${fmt(y.r1)} ₽/день сейчас, ${fmt(y.r0)} год назад. ${fmt(y.q1)} и ${fmt(y.q0)} шт за ${y.n} общих дней в наличии${note?". "+note:""}${noise?". Разница может быть случайной":""}`;
+  return `<span style="font-weight:700;color:${c};cursor:help" title="${esc(t)}">${p>0?'+':(p<0?'−':'')}${Math.abs(p)}%</span>`;
+}
+// Модель: складываем цвета, у которых хватает общих дней
+function modelYoy(members){
+  const ok=members.map(b=>computed[b].yoy).filter(y=>y&&y.n>=YOY_MIN_DAYS);
+  if(!ok.length) return {y:null,note:""};
+  const y={n:Math.max(...ok.map(a=>a.n)),r1:0,r0:0,q1:0,q0:0};
+  for(const a of ok){ y.r1+=a.r1; y.r0+=a.r0; y.q1+=a.q1; y.q0+=a.q0; }
+  return {y,note:`Сравнимых цветов: ${ok.length} из ${members.length}`};
+}
+function oldMark(d){
+  return d.old?`<div style="font-size:9px;opacity:.6;margin-top:2px;cursor:help" title="За последний год в наличии меньше 14 дней, поэтому посчитано за 2 года">давно не было</div>`:"";
+}
 function priceCell(base, ap){
   const rp = RETAIL[base];
   let html = `${fmt(ap)} ₽`;
@@ -676,7 +706,7 @@ function render() {
   const items=Object.entries(computed)
     .filter(([b])=>!hiddenItems.has(b)&&getCat(b)&&(q?mw(b,q):getCat(b)===currentCat))
     .sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
-  if(!items.length){tb.innerHTML=`<tr><td colspan="15" class="loading">Нет данных</td></tr>`;return;}
+  if(!items.length){tb.innerHTML=`<tr><td colspan="16" class="loading">Нет данных</td></tr>`;return;}
   const withS=items.filter(([,d])=>d.nr>0);
   const noS=items.filter(([,d])=>d.nr===0);
   for(const group of [withS,noS]) {
@@ -692,7 +722,8 @@ function render() {
         <td><span class="ei">▶</span><span class="pname">${esc(base)}</span></td>
         <td class="nb">${fmt(d.dis)}</td>
         <td class="nb">${priceCell(base,d.ap)}</td>
-        <td class="nb nbig">${fmt(d.turn)}</td>
+        <td class="nb nbig">${fmt(d.turn)}${oldMark(d)}</td>
+        <td class="nb">${yoyCell(d.yoy)}</td>
         <td class="nb">${fmt(d.sea.winter)}</td>
         <td class="nb">${fmt(d.sea.spring)}</td>
         <td class="nb">${fmt(d.sea.summer)}</td>
@@ -710,7 +741,7 @@ function render() {
       const dtr=document.createElement("tr");
       dtr.className="dr"; dtr.style.display="none";
       const dtd=document.createElement("td");
-      dtd.colSpan=15;
+      dtd.colSpan=16;
       const SIZE_COLORS=["rgba(251,191,36,0.9)","rgba(221,0,4,0.9)","rgba(167,139,250,0.9)","rgba(56,189,248,0.9)","rgba(251,113,133,0.9)"];
       const szKeys=Object.keys(stockData).filter(k=>stripSize(k)===base&&k!==base);
       const szHtml=szKeys.length?`<div class="size-sel"><span class="size-sel-lbl">Размер</span>${szKeys.map((s,i)=>{const m=s.match(/\(([^)]+)\)$/);const c=SIZE_COLORS[i%SIZE_COLORS.length];return m?`<button class="sz-btn active" data-sku="${esc(s)}" data-idx="${i}" style="--sc:${c}"><span class="sz-dot"></span>${esc(m[1])}</button>`:""}).join("")}</div>`:"";
@@ -761,7 +792,7 @@ function render() {
           <td class="nb">${sd.dis}</td>
           <td class="nb">${sd.ap>0?fmt(sd.ap)+' ₽':'—'}</td>
           <td class="nb nbig">${sd.nr>0?fmt(sd.turn):'—'}</td>
-          <td>—</td><td>—</td><td>—</td><td>—</td>
+          <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
           <td class="nb nbig">${sd.cs}</td>
           <td class="nb">${sd.sup!==null?sd.sup+" дн":"—"}</td>
           <td><div class="zbar" style="width:52px;height:16px"><div class="zfill" style="width:${Math.min(sd.zat||0,100)}%;background:${szc}"></div><div class="ztxt" style="color:${szt};font-size:9px">${szl}</div></div></td>
@@ -912,12 +943,13 @@ function renderModels(q){
   let rows = MODELS.map(m=>[m, computeModel(m)]).filter(([,d])=>d);
   if (q) rows = rows.filter(([m,d]) => mw(m.name,q) || d.members.some(b=>mw(b,q)));
   rows.sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
-  if(!rows.length){tb.innerHTML=`<tr><td colspan="15" class="loading">Нет данных</td></tr>`;return;}
+  if(!rows.length){tb.innerHTML=`<tr><td colspan="16" class="loading">Нет данных</td></tr>`;return;}
   rows.forEach(([m,d], mi)=>{
     const cls=rowCls(d.turn,d.nr);
     const [zc,zl,zt]=zatStyle(d.zat);
     const sellout=d.sup!==null?new Date(Date.now()+d.sup*86400000).toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric"}):"—";
     const mid="mdl_"+mi;
+    const my=modelYoy(d.members);
     const tr=document.createElement("tr");
     tr.className=`pr ${cls}`;
     tr.innerHTML=`
@@ -925,6 +957,7 @@ function renderModels(q){
       <td class="nb">${d.maxDis?fmt(d.maxDis):"—"}<div style="font-size:9px;opacity:.55;margin-top:2px">макс. по цветам</div></td>
       <td class="nb">${d.ap>0?fmt(d.ap)+" ₽":"—"}</td>
       <td class="nb nbig">${fmt(d.turn)}</td>
+      <td class="nb">${yoyCell(my.y,my.note)}</td>
       <td class="nb">${fmt(d.sea.winter)}</td>
       <td class="nb">${fmt(d.sea.spring)}</td>
       <td class="nb">${fmt(d.sea.summer)}</td>
@@ -939,7 +972,7 @@ function renderModels(q){
     const dtr=document.createElement("tr");
     dtr.className="dr"; dtr.style.display="none";
     const dtd=document.createElement("td");
-    dtd.colSpan=15;
+    dtd.colSpan=16;
     dtd.innerHTML=`<div class="dp">
       <div class="cc">
         <div class="ctitle">Оборачиваемость цветов модели: 14-дневное скользящее среднее (₽/день)</div>
@@ -974,7 +1007,8 @@ function renderModels(q){
         <td>↳ ${esc(b)}<div style="font-size:10px;opacity:.7;margin-top:2px">${inSum?("доля в заказе "+(sh!==null?sh+"%":"—")):("не в сумме: "+(md.dis||0)+" дн в стоке, нужно "+MODEL_MIN_DAYS)}</div></td>
         <td class="nb">${fmt(md.dis)}</td>
         <td class="nb">${md.ap>0?fmt(md.ap)+" ₽":"—"}</td>
-        <td class="nb nbig">${md.nr>0?fmt(md.turn):"—"}</td>
+        <td class="nb nbig">${md.nr>0?fmt(md.turn):"—"}${oldMark(md)}</td>
+        <td class="nb">${yoyCell(md.yoy)}</td>
         <td class="nb">${fmt(md.sea.winter)}</td>
         <td class="nb">${fmt(md.sea.spring)}</td>
         <td class="nb">${fmt(md.sea.summer)}</td>
@@ -1018,7 +1052,7 @@ function renderArchive() {
     .filter(([b])=>hiddenItems.has(b)&&getCat(b)&&(qa?mw(b,qa):true))
     .sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
   document.getElementById("acnt").textContent=items.length?("· "+items.length+" позиций"):"";
-  if(!items.length){atb.innerHTML=`<tr><td colspan="15" class="loading">Архив пуст</td></tr>`;return;}
+  if(!items.length){atb.innerHTML=`<tr><td colspan="16" class="loading">Архив пуст</td></tr>`;return;}
   for(const [base,d] of items) {
     const cls=rowCls(d.turn,d.nr);
     const [zc,zl,zt]=zatStyle(d.zat);
@@ -1028,7 +1062,8 @@ function renderArchive() {
       <td><span class="pname">${esc(base)}</span></td>
       <td class="nb">${fmt(d.dis)}</td>
       <td class="nb">${priceCell(base,d.ap)}</td>
-      <td class="nb nbig">${fmt(d.turn)}</td>
+      <td class="nb nbig">${fmt(d.turn)}${oldMark(d)}</td>
+      <td class="nb">${yoyCell(d.yoy)}</td>
       <td class="nb">${fmt(d.sea.winter)}</td>
       <td class="nb">${fmt(d.sea.spring)}</td>
       <td class="nb">${fmt(d.sea.summer)}</td>
@@ -1176,10 +1211,10 @@ document.addEventListener("input",(e)=>{
 });
 
 async function init(){
-  document.getElementById("tb").innerHTML=`<tr><td colspan="15" class="loading">Загружаю остатки...</td></tr>`;
+  document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Загружаю остатки...</td></tr>`;
   await loadHidden();
   await Promise.all([loadStock(), loadDiscounts(), loadRetail()]);
-  document.getElementById("tb").innerHTML=`<tr><td colspan="15" class="loading">Считаю метрики...</td></tr>`;
+  document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Считаю метрики...</td></tr>`;
   compute();
   buildTabs();
   render();

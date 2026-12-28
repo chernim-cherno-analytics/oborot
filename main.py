@@ -204,9 +204,45 @@ def build_analytics_data(conn):
         stock[base][r["date"]] = stock[base].get(r["date"], 0) + r["qty"]
     return {"dates": dates, "stock": stock}
 
-# Окно оборачиваемости (ревизия 23.08): последние 2 года. Всё старше —
-# неактуально для ассортимента и только искажало цифры (дни без числителя).
-TURNOVER_WINDOW_DAYS = int(os.environ.get("TURNOVER_WINDOW_DAYS", "730"))
+# Окно оборачиваемости: последние 365 дней (решение Влада 28.12.2026, было 2 года).
+# Год содержит все сезоны ровно по разу. Проверка на истории:
+# claude/FORMULA_okno_i_trend_2026-12-28.md.
+TURNOVER_WINDOW_DAYS = int(os.environ.get("TURNOVER_WINDOW_DAYS", "365"))
+# Вещь, которой за год почти не было в наличии (меньше TURNOVER_MIN_DAYS дней),
+# считается за 2 года с пометкой "old" («давно не было»).
+TURNOVER_FALLBACK_DAYS = 730
+TURNOVER_MIN_DAYS = 14
+
+# Колонка «к прошлому году» (решение Влада 28.12.2026). В оборачиваемость не входит.
+# Берём последние 90 дней и ТЕ ЖЕ календарные дни год назад, и только те пары,
+# где вещь была в наличии в оба года. Иначе сравниваются разные периоды: у ремня
+# «Заяц» 34 предновогодних дня сравнивались с октябрём и хвостом из 4 штук.
+YOY_DAYS = 90
+# Lamoda (ООО «КУПИШУЗ», комиссия): партия на их склад 14.07.2026 проведена
+# отгрузкой, невыкупленное вернулось 28.11 возвратом на ОТК. Это перемещение, а не
+# продажи, поэтому из сравнения с прошлым годом исключается. Поштучные заказы
+# Lamoda (с ноября 2026) остаются продажами.
+LAMODA_AGENT = "2f133822-52c8-11f1-0a80-0fd3003a388e"
+LAMODA_ORDERS_SINCE = "2026-11-01"
+
+def _consignment_moves(conn):
+    """{база: {дата: [нетто-выручка, нетто-шт]}}: партии на комиссию и их возвраты."""
+    from rebuild_history import TRADE_STORES
+    names = list(TRADE_STORES.values())
+    try:
+        rows = conn.execute(
+            "SELECT date, sku_name, doc_type, SUM(revenue) r, SUM(qty) q FROM sales_detail "
+            "WHERE agent=? AND ((doc_type='sale' AND date<?) OR (doc_type='return' AND store NOT IN (%s))) "
+            "GROUP BY date, sku_name, doc_type" % ",".join("?" * len(names)),
+            [LAMODA_AGENT, LAMODA_ORDERS_SINCE] + names).fetchall()
+    except sqlite3.OperationalError:   # таблицы ещё нет (первый запуск)
+        return {}
+    out = {}
+    for r in rows:
+        sign = 1 if r["doc_type"] == "sale" else -1
+        cur = out.setdefault(_canon_name(r["sku_name"]), {}).setdefault(r["date"], [0.0, 0.0])
+        cur[0] += sign * (r["r"] or 0); cur[1] += sign * (r["q"] or 0)
+    return out
 
 # Блокировка пересборки кэшей: rebuild вызывается из 5 мест (оба sync-эндпоинта,
 # /api/upload, ручной rebuild, ночной синк APScheduler), которые могут работать
@@ -272,7 +308,9 @@ def _rebuild_analytics_json_inner(conn):
             cur = tgt.setdefault(d, [0.0, 0.0])
             cur[0] += vq[0]; cur[1] += vq[1]
 
-    w_cutoff = (_dt.today() - timedelta(days=TURNOVER_WINDOW_DAYS)).isoformat()
+    w_cutoff = (_dt.today() - timedelta(days=TURNOVER_WINDOW_DAYS - 1)).isoformat()
+    f_cutoff = (_dt.today() - timedelta(days=TURNOVER_FALLBACK_DAYS - 1)).isoformat()
+    consignment = _consignment_moves(conn)
 
     # Длина интервала каждой даты сетки (до следующей даты, потолок 7 дней).
     # Используется ТОЛЬКО для раскладки продаж по интервалам (_chart_bucket):
@@ -320,11 +358,39 @@ def _rebuild_analytics_json_inner(conn):
                 out[i] += v
         return out
 
-    def _turnover_metrics(stock_dm, sales_dmap):
+    # Пары дней «сегодняшний / год назад» для колонки «к прошлому году»
+    _dset = set(dates)
+    _yoy_pairs = []
+    for _k in range(YOY_DAYS):
+        _a = _date_cls.fromisoformat(latest) - timedelta(days=_k)
+        _b = (_a - timedelta(days=365)).isoformat(); _a = _a.isoformat()
+        if _a in _dset and _b in _dset:
+            _yoy_pairs.append((_a, _b))
+
+    def _yoy(stock_dm, sales_dmap, skip):
+        """Последние 90 дней против тех же дней год назад, только дни, когда вещь
+        была в наличии (остаток >= 3) в ОБА года. n: число пар дней; r1/r0: ₽ на
+        день сейчас и год назад; q1/q0: штуки. Показывать или нет, решает страница."""
+        lvl = {}; prev = 0
+        for d in dates:
+            prev = stock_dm.get(d, prev); lvl[d] = prev
+        n = 0; r1 = r0 = q1 = q0 = 0.0
+        for a, b in _yoy_pairs:
+            if lvl[a] < 3 or lvl[b] < 3:
+                continue
+            n += 1
+            va, vb = sales_dmap.get(a, (0, 0)), sales_dmap.get(b, (0, 0))
+            sa, sb = skip.get(a, (0, 0)), skip.get(b, (0, 0))
+            r1 += va[0] - sa[0]; q1 += va[1] - sa[1]
+            r0 += vb[0] - sb[0]; q0 += vb[1] - sb[1]
+        return {"n": n, "r1": round(r1 / n, 1) if n else 0, "r0": round(r0 / n, 1) if n else 0,
+                "q1": round(q1, 1), "q0": round(q0, 1)}
+
+    def _turnover_metrics(stock_dm, sales_dmap, w_cutoff=w_cutoff):
         """Метрики оборачиваемости одной строки (базы или размера).
 
         Формула (ревизия 23.08):
-          * окно — последние TURNOVER_WINDOW_DAYS дней (2 года);
+          * окно — последние TURNOVER_WINDOW_DAYS дней (год, решение 28.12);
           * «в стоке» = остаток строки >= 3 на дату сетки (порог по агрегату
             строки; для базы — сумма размеров и складов);
           * dis — ЧИСЛО ДАТ СЕТКИ в стоке, день за днём, без календарных
@@ -380,6 +446,7 @@ def _rebuild_analytics_json_inner(conn):
         for d, q in dm.items():
             base_agg[base][d] = base_agg[base].get(d, 0) + q
 
+    old_bases = set()
     with open(atmp, "w", encoding="utf-8") as af:
         af.write('{"dates":'); af.write(dates_json); af.write(',"stock":{')
         first = True
@@ -390,9 +457,17 @@ def _rebuild_analytics_json_inner(conn):
             af.write(json.dumps(base, ensure_ascii=False))
             af.write(":")
             af.write(json.dumps(dm, ensure_ascii=False, separators=(",", ":")))
-            # Оборачиваемость базы: окно 2 года, счёт по датам сетки,
+            # Оборачиваемость базы: окно год, счёт по датам сетки,
             # числитель выровнен со днями «в стоке» (см. _turnover_metrics)
-            m = _turnover_metrics(dm, sd_by_base.get(base, {}))
+            sales = sd_by_base.get(base, {})
+            m = _turnover_metrics(dm, sales)
+            m2 = _turnover_metrics(dm, sales, f_cutoff)
+            dis2 = m2["dis"]
+            if m["dis"] < TURNOVER_MIN_DAYS and dis2 > m["dis"]:
+                m = m2; m["old"] = 1       # «давно не было»: считаем за 2 года
+                old_bases.add(base)
+            m["dis2"] = dis2               # дни в наличии за 2 года: отличить новинку
+            m["yoy"] = _yoy(dm, sales, consignment.get(base, {}))
             m["cs"] = int(dm.get(latest, 0))
             skus_turnover[base] = m
         # Write per-size keys only where sku_name has a size suffix
@@ -423,7 +498,9 @@ def _rebuild_analytics_json_inner(conn):
                     for d, vq in sd_by_sku.get(orig_sku, {}).items():
                         cur = sz_sales.setdefault(d, [0.0, 0.0])
                         cur[0] += vq[0]; cur[1] += vq[1]
-            m = _turnover_metrics(dm, sz_sales)
+            # размер считается в том же окне, что и вся вещь
+            m = _turnover_metrics(dm, sz_sales,
+                                  f_cutoff if _canon_name(canonical_sku) in old_bases else w_cutoff)
             m["cs"] = int(dm.get(latest, 0))
             del m["sea_days"]  # размерным строкам сезонные дни не нужны (как и раньше)
             skus_turnover[canonical_sku] = m
@@ -450,11 +527,12 @@ def _rebuild_analytics_json_inner(conn):
     #   3 = chart по интервалам сетки (21.08),
     #   4 = ревизия 23.08: окно 2 года, dis по датам сетки (день за днём),
     #       числитель turn выровнен со днями «в стоке» (nris/nqis), orphans,
-    #   5 = 28.12: сезоны считаются по выручке дней «в стоке», как и turn.
+    #   5 = 28.12: сезоны считаются по выручке дней «в стоке», как и turn,
+    #   6 = 28.12: окно 365 дней, old/dis2 («давно не было»), yoy («к прошлому году»).
     # Валидация /api/turnover-data выбрасывает кэши со старой меткой, чтобы
     # после деплоя не отдавался старый файл.
     with open(ttmp, "w", encoding="utf-8") as tf:
-        tf.write('{"dwv":5,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
+        tf.write('{"dwv":6,"window_days":%d,"dates":' % TURNOVER_WINDOW_DAYS)
         tf.write(dates_json)
         tf.write(',"orphans":'); tf.write(json.dumps(orphans, ensure_ascii=False, separators=(",", ":")))
         tf.write(',"skus":'); tf.write(json.dumps(skus_turnover, ensure_ascii=False, separators=(",", ":")))
@@ -1290,7 +1368,7 @@ def get_turnover_data():
                     _sample = _j.load(_f)
                 _skus = _sample.get("skus", {})
                 _first = next(iter(_skus.values()), {}) if _skus else {}
-                _turnover_valid["ok"] = (_sample.get("dwv") == 5) and not (
+                _turnover_valid["ok"] = (_sample.get("dwv") == 6) and not (
                     _skus and ("dis" not in _first or "nq" not in _first
                                or "nris" not in _first))
                 _turnover_valid["mtime"] = _mtime
