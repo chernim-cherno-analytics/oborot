@@ -2185,8 +2185,46 @@ def _init_discounts():
         sku_base TEXT PRIMARY KEY,
         discount REAL NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL)""")
+    # Скидки владельца для распродажи (28.12.2026). Отдельно от sku_discounts:
+    # кнопка «Дефолтные скидки» их не трогает. 0 = «без скидки», нет строки = по дефолту.
+    conn.execute("""CREATE TABLE IF NOT EXISTS sku_sale_discounts (
+        sku_base TEXT PRIMARY KEY,
+        discount REAL NOT NULL,
+        updated_at TEXT NOT NULL)""")
     conn.commit(); conn.close()
 _init_discounts()
+
+@app.get("/api/sale-discounts")
+def get_sale_discounts():
+    conn = get_db()
+    rows = conn.execute("SELECT sku_base, discount FROM sku_sale_discounts").fetchall()
+    conn.close()
+    return {r["sku_base"]: r["discount"] for r in rows}
+
+@app.post("/api/sale-discounts")
+async def set_sale_discount(data: dict):
+    base = str(data.get("sku_base") or "").strip()
+    val = data.get("discount", None)
+    if not base:
+        raise HTTPException(status_code=400, detail="нет названия позиции")
+    if val is not None and val != "":
+        try:
+            val = float(val)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="скидка должна быть числом")
+        if not 0 <= val <= 99:
+            raise HTTPException(status_code=400, detail="скидка от 0 до 99")
+    conn = get_db()
+    try:
+        if val is None or val == "":
+            conn.execute("DELETE FROM sku_sale_discounts WHERE sku_base=?", (base,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO sku_sale_discounts (sku_base, discount, updated_at) VALUES (?,?,?)",
+                         (base, val, datetime.now().isoformat()))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True}
 
 @app.get("/api/discounts")
 def get_discounts():

@@ -201,11 +201,12 @@
     .sz-btn.active .sz-dot { opacity:1 }
     .oiv { font-size:15px; font-weight:700; color:#1f1f1f }
     .loading { text-align:center; padding:60px; color:rgba(31,31,31,0.45); font-size:13px }
-    .disc-in { width: calc(var(--u)*1); text-align: center; font-size: var(--fs); font-weight: 700;
+    .disc-in, .sale-in { width: calc(var(--u)*1); text-align: center; font-size: var(--fs); font-weight: 700;
       border: 1px solid rgba(31,31,31,0.25); border-radius: 6px; padding: 4px 4px;
       background: #fff; color: #1f1f1f; outline: none; }
-    .disc-in::placeholder { color: rgba(0,0,0,0.35); }
-    .disc-in:focus { border-color: rgba(31,31,31,0.6); background: #fff; }
+    .disc-in::placeholder, .sale-in::placeholder { color: rgba(0,0,0,0.35); font-weight: 400; }
+    .sale-in.set { background: #ffe9a8; border-color: rgba(122,100,0,0.55); }
+    .disc-in:focus, .sale-in:focus { border-color: rgba(31,31,31,0.6); background: #fff; }
     .def-disc-btn { border: 1px solid rgba(31,31,31,0.45); border-radius: calc(var(--u)/8); height: calc(var(--u)/2); padding: 0 calc(var(--u)/3); white-space: nowrap; flex: none;
       background: #1f1f1f; color: #f3e9e0; font-size: var(--fs); font-weight: 700; cursor: pointer; }
     .def-disc-btn:hover { background: #434446; }
@@ -248,7 +249,8 @@
   <div class="cat-bar" id="cat-bar"><span style="font-size:var(--fs);color:rgba(31,31,31,0.4)">Загрузка...</span></div>
   <div class="tool-bar">
     <button class="def-disc-btn" id="defDiscBtn" onclick="applyDefaultDiscounts()">Дефолтные скидки</button>
-    <span style="font-size:var(--fs-s);color:rgba(31,31,31,0.62)">сбросит ручные скидки и расставит по правилам от текущей оборачиваемости</span>
+    <span style="font-size:var(--fs-s);color:rgba(31,31,31,0.62)">заново расставит колонку «Скидка» по правилам, твои скидки в колонке «Своя» не тронет</span>
+    <button class="def-disc-btn" id="saleExpBtn" onclick="exportSale()" title="Файл CSV: название, остаток, цены, дефолтная, своя и итоговая скидка" style="background:transparent;color:#1f1f1f">Выгрузить скидки</button>
     <input class="search" id="search" placeholder="Поиск по всем категориям..." style="margin-left:auto">
   </div>
 </div>
@@ -260,12 +262,12 @@
   </div>
   <div class="table-outer">
     <table id="mt">
-      <colgroup><!-- 30 модулей u: имя 5.5 + 1.5+2+2 + к прошлому году 1.5 + сезоны 1.5×4 + 1.5+2+1.5+2+2+1.25+1.25 -->
-        <col style="width:18.333%"><col style="width:5%"><col style="width:6.667%">
-        <col style="width:6.667%"><col style="width:5%"><col style="width:5%"><col style="width:5%">
+      <colgroup><!-- 30 модулей u: имя 5 + 1.5+1.75+1.75 + к прошлому году 1.5 + сезоны 1.5×4 + 1.5+1.75+1.5+2+2+1.25+1.25(распродажа)+1.25 -->
+        <col style="width:16.667%"><col style="width:5%"><col style="width:5.833%">
+        <col style="width:5.833%"><col style="width:5%"><col style="width:5%"><col style="width:5%">
         <col style="width:5%"><col style="width:5%"><col style="width:5%">
-        <col style="width:6.667%"><col style="width:5%"><col style="width:6.667%">
-        <col style="width:5.833%"><col style="width:4.167%"><col style="width:5%">
+        <col style="width:5.833%"><col style="width:5%"><col style="width:6.667%">
+        <col style="width:5.833%"><col style="width:4.167%"><col style="width:4.167%"><col style="width:5%">
       </colgroup>
       <thead>
         <tr>
@@ -283,11 +285,12 @@
           <th>Сток на<br><span class="sub">90 дней</span></th>
           <th>Недостаток<br><span class="sub">шт</span></th>
           <th>Факт. скидка<br><span class="sub">от розницы</span></th>
-          <th>Скидка<br><span class="sub">%</span></th>
+          <th title="Скидка по правилам, её расставляет кнопка «Дефолтные скидки»">Скидка<br><span class="sub">дефолт %</span></th>
+          <th title="Твоя скидка для распродажи, если не согласен с дефолтной. Пусто: берётся дефолтная (видна бледным). 0: продавать без скидки. Кнопка «Дефолтные скидки» это поле не меняет">Своя<br><span class="sub">распродажа</span></th>
           <th></th>
         </tr>
       </thead>
-      <tbody id="tb"><tr><td colspan="16" class="loading">Загружаю данные...</td></tr></tbody>
+      <tbody id="tb"><tr><td colspan="17" class="loading">Загружаю данные...</td></tr></tbody>
     </table>
   </div>
 
@@ -295,12 +298,12 @@
   <div id="archwrap" style="display:none">
   <div class="table-outer" style="max-height:50vh">
     <table id="at">
-      <colgroup><!-- 30 модулей u: имя 5.5 + 1.5+2+2 + к прошлому году 1.5 + сезоны 1.5×4 + 1.5+2+1.5+2+2+1.25+1.25 -->
-        <col style="width:18.333%"><col style="width:5%"><col style="width:6.667%">
-        <col style="width:6.667%"><col style="width:5%"><col style="width:5%"><col style="width:5%">
+      <colgroup><!-- 30 модулей u: имя 5 + 1.5+1.75+1.75 + к прошлому году 1.5 + сезоны 1.5×4 + 1.5+1.75+1.5+2+2+1.25+1.25(распродажа)+1.25 -->
+        <col style="width:16.667%"><col style="width:5%"><col style="width:5.833%">
+        <col style="width:5.833%"><col style="width:5%"><col style="width:5%"><col style="width:5%">
         <col style="width:5%"><col style="width:5%"><col style="width:5%">
-        <col style="width:6.667%"><col style="width:5%"><col style="width:6.667%">
-        <col style="width:5.833%"><col style="width:4.167%"><col style="width:5%">
+        <col style="width:5.833%"><col style="width:5%"><col style="width:6.667%">
+        <col style="width:5.833%"><col style="width:4.167%"><col style="width:4.167%"><col style="width:5%">
       </colgroup>
       <thead>
         <tr>
@@ -318,11 +321,12 @@
           <th>Сток на<br><span class="sub">90 дней</span></th>
           <th>Недостаток<br><span class="sub">шт</span></th>
           <th>Факт. скидка<br><span class="sub">от розницы</span></th>
-          <th>Скидка<br><span class="sub">%</span></th>
+          <th title="Скидка по правилам, её расставляет кнопка «Дефолтные скидки»">Скидка<br><span class="sub">дефолт %</span></th>
+          <th title="Твоя скидка для распродажи, если не согласен с дефолтной. Пусто: берётся дефолтная (видна бледным). 0: продавать без скидки. Кнопка «Дефолтные скидки» это поле не меняет">Своя<br><span class="sub">распродажа</span></th>
           <th></th>
         </tr>
       </thead>
-      <tbody id="atb"><tr><td colspan="16" class="loading">Архив пуст</td></tr></tbody>
+      <tbody id="atb"><tr><td colspan="17" class="loading">Архив пуст</td></tr></tbody>
     </table>
   </div>
   </div>
@@ -409,7 +413,7 @@ function defaultDiscount(d){
   return zat < 100 ? 50 : 60;
 }
 async function applyDefaultDiscounts(){
-  if(!confirm("Все ручные скидки видимых позиций будут сброшены и расставлены по правилам. Скидки архива останутся. Продолжить?")) return;
+  if(!confirm("Колонка «Скидка» будет расставлена заново по правилам, правки в ней пропадут. Твои скидки в колонке «Своя» и скидки архива останутся. Продолжить?")) return;
   const out = {...DISCOUNTS};  // не терять скидки архива/распроданного/исключений
   for (const [base] of Object.entries(computed)){
     if (hiddenItems.has(base) || !getCat(base)) continue;
@@ -444,10 +448,74 @@ document.addEventListener("change", async (e)=>{
   let v = parseFloat(String(e.target.value).replace(",",".").replace("%",""));
   if (isNaN(v) || v<=0){ v=null; e.target.value=""; delete DISCOUNTS[base]; }
   else { v=Math.min(Math.round(v),99); e.target.value=v; DISCOUNTS[base]=v; }
+  document.querySelectorAll(".sale-in").forEach(i=>{ if(i.dataset.base===base) i.placeholder=v||"—"; });
   e.target.style.background="rgba(251,191,36,0.35)";
   await saveDiscount(base, v);
   e.target.style.background="";
 });
+
+// ── Свои скидки для распродажи (просьба Влада 28.12.2026) ──
+// Лежат отдельно от дефолтных (/api/sale-discounts). Пусто = согласен с дефолтной,
+// 0 = без скидки. Итоговая скидка в выгрузке: своя, а если её нет, дефолтная.
+let SALE = {}, SALE_OK = false;
+async function loadSale(){
+  try { const r = await fetch("/api/sale-discounts"); if(!r.ok) throw 0; SALE = await r.json(); SALE_OK = true; }
+  catch(e){ SALE = {}; SALE_OK = false; }
+}
+const hasSale = b => SALE[b]!==undefined && SALE[b]!==null;
+function saleInput(base){
+  const own=hasSale(base), v=DISCOUNTS[base];
+  return `<input class="sale-in${own?" set":""}" data-base="${esc(base)}" value="${own?Math.round(SALE[base]):""}" placeholder="${v?Math.round(v):"—"}" inputmode="numeric">`;
+}
+function saleCount(){
+  const n=Object.keys(SALE).length;
+  document.getElementById("saleExpBtn").textContent="Выгрузить скидки"+(n?` · своих ${n}`:"");
+}
+document.addEventListener("change", async (e)=>{
+  const el=e.target;
+  if(!el.classList||!el.classList.contains("sale-in")) return;
+  const base=el.dataset.base, was=hasSale(base)?SALE[base]:null;
+  const raw=String(el.value).replace(",",".").replace("%","").trim();
+  const back=()=>{ el.value=was===null?"":Math.round(was); el.classList.toggle("set",was!==null); };
+  let v=null;
+  if(raw!==""){
+    v=Number(raw);
+    if(!isFinite(v)||v<0||v>99){ alert("Скидка: число от 0 до 99. Пусто, если согласен с дефолтной."); back(); return; }
+    v=Math.round(v); el.value=v;
+  }
+  try {
+    const r=await fetch("/api/sale-discounts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sku_base:base,discount:v})});
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    if(v===null) delete SALE[base]; else SALE[base]=v;
+    el.classList.toggle("set",v!==null); saleCount();
+  } catch(ex){ back(); alert("Не сохранилось: "+ex.message); }
+});
+function saleRows(){
+  const rows=[];
+  for(const [b,d] of Object.entries(computed)){
+    const own=hasSale(b), arch=hiddenItems.has(b);
+    if(!own&&(arch||!getCat(b)||!(d.cs>0))) continue;   // без остатка скидывать нечего
+    const def=DISCOUNTS[b]?Math.round(DISCOUNTS[b]):0, fin=own?Math.round(SALE[b]):def, rp=RETAIL[b]||null;
+    rows.push({b,own,arch,def,fin,rp,cs:d.cs,turn:d.turn||0,cat:getCat(b)||""});
+  }
+  for(const b of Object.keys(SALE)) if(!computed[b])    // карточку переименовали: не терять молча
+    rows.push({b,own:true,arch:false,def:DISCOUNTS[b]?Math.round(DISCOUNTS[b]):0,fin:Math.round(SALE[b]),rp:RETAIL[b]||null,cs:0,turn:0,cat:"нет в таблице"});
+  return rows.sort((x,y)=>(y.own-x.own)||(y.turn-x.turn));
+}
+function saleCsv(){
+  const q=v=>{ v=v===null||v===undefined?"":String(v); return /[";\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; };
+  const head=["Название","Категория","Остаток, шт","Оборачиваемость, ₽/день","Розничная цена, ₽","Дефолтная скидка, %","Своя скидка, %","Итоговая скидка, %","Цена со скидкой, ₽","Чья скидка","В архиве"];
+  const body=saleRows().map(r=>[r.b,r.cat,r.cs,Math.round(r.turn),r.rp?Math.round(r.rp):"",r.def,r.own?r.fin:"",r.fin,r.rp?Math.round(r.rp*(100-r.fin)/100):"",r.own?"своя":(r.def?"дефолт":"нет"),r.arch?"да":""]);
+  return "\ufeff"+[head,...body].map(a=>a.map(q).join(";")).join("\r\n");
+}
+function exportSale(){
+  if(!SALE_OK||!Object.keys(computed).length){ alert("Скидки не загрузились, обнови страницу и попробуй ещё раз."); return; }
+  const a=document.createElement("a"), n=new Date(), p=x=>String(x).padStart(2,"0");
+  a.href=URL.createObjectURL(new Blob([saleCsv()],{type:"text/csv;charset=utf-8"}));
+  a.download=`skidki_rasprodazha_${n.getFullYear()}-${p(n.getMonth()+1)}-${p(n.getDate())}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
 
 // ── Архив ──
 async function archiveItem(base){
@@ -498,7 +566,7 @@ async function loadHidden() {
 }
 
 async function loadStock() {
-  document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Загружаю данные с сервера...</td></tr>`;
+  document.getElementById("tb").innerHTML=`<tr><td colspan="17" class="loading">Загружаю данные с сервера...</td></tr>`;
   try {
     const [analyticsRes, turnoverRes] = await Promise.all([
       fetch("/api/analytics-data"), fetch("/api/turnover-data")
@@ -532,7 +600,7 @@ async function loadStock() {
     }
   } catch(e) {
     console.error("loadStock error:", e);
-    document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Ошибка загрузки: ${e.message}</td></tr>`;
+    document.getElementById("tb").innerHTML=`<tr><td colspan="17" class="loading">Ошибка загрузки: ${e.message}</td></tr>`;
   }
 }
 
@@ -712,7 +780,7 @@ function render() {
   const items=Object.entries(computed)
     .filter(([b])=>!hiddenItems.has(b)&&getCat(b)&&(q?mw(b,q):getCat(b)===currentCat))
     .sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
-  if(!items.length){tb.innerHTML=`<tr><td colspan="16" class="loading">Нет данных</td></tr>`;return;}
+  if(!items.length){tb.innerHTML=`<tr><td colspan="17" class="loading">Нет данных</td></tr>`;return;}
   const withS=items.filter(([,d])=>d.nr>0);
   const noS=items.filter(([,d])=>d.nr===0);
   for(const group of [withS,noS]) {
@@ -725,7 +793,7 @@ function render() {
       const tr=document.createElement("tr");
       tr.className=`pr ${cls}`; tr.dataset.base=base;
       tr.innerHTML=`
-        <td><span class="ei">▶</span><span class="pname">${esc(base)}</span></td>
+        <td><span class="ei">▶</span><span class="pname" title="${esc(base)}">${esc(base)}</span></td>
         <td class="nb">${fmt(d.dis)}</td>
         <td class="nb">${priceCell(base,d.ap)}</td>
         <td class="nb nbig">${fmt(d.turn)}${oldMark(d)}</td>
@@ -740,6 +808,7 @@ function render() {
         <td class="nb"><span style="font-size:11px;font-weight:600">${d.defq}</span></td>
         <td>${realDisc(d.ap,base)}</td>
         <td>${discInput(base)}</td>
+        <td>${saleInput(base)}</td>
         <td><button class="arch-btn" data-base="${esc(base)}">в архив</button></td>`;
       tb.appendChild(tr);
 
@@ -747,7 +816,7 @@ function render() {
       const dtr=document.createElement("tr");
       dtr.className="dr"; dtr.style.display="none";
       const dtd=document.createElement("td");
-      dtd.colSpan=16;
+      dtd.colSpan=17;
       const SIZE_COLORS=["rgba(251,191,36,0.9)","rgba(221,0,4,0.9)","rgba(167,139,250,0.9)","rgba(56,189,248,0.9)","rgba(251,113,133,0.9)"];
       const szKeys=Object.keys(stockData).filter(k=>stripSize(k)===base&&k!==base);
       const szHtml=szKeys.length?`<div class="size-sel"><span class="size-sel-lbl">Размер</span>${szKeys.map((s,i)=>{const m=s.match(/\(([^)]+)\)$/);const c=SIZE_COLORS[i%SIZE_COLORS.length];return m?`<button class="sz-btn active" data-sku="${esc(s)}" data-idx="${i}" style="--sc:${c}"><span class="sz-dot"></span>${esc(m[1])}</button>`:""}).join("")}</div>`:"";
@@ -804,7 +873,7 @@ function render() {
           <td><div class="zbar" style="width:52px;height:16px"><div class="zfill" style="width:${Math.min(sd.zat||0,100)}%;background:${szc}"></div><div class="ztxt" style="color:${szt};font-size:9px">${szl}</div></div></td>
           <td class="nb"><span style="font-size:11px;font-weight:600">${sd.defq}</span></td>
           <td>${realDisc(sd.ap,base)}</td>
-          <td></td><td></td>`;
+          <td></td><td></td><td></td>`;
         tb.appendChild(sztr);
       }
 
@@ -949,7 +1018,7 @@ function renderModels(q){
   let rows = MODELS.map(m=>[m, computeModel(m)]).filter(([,d])=>d);
   if (q) rows = rows.filter(([m,d]) => mw(m.name,q) || d.members.some(b=>mw(b,q)));
   rows.sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
-  if(!rows.length){tb.innerHTML=`<tr><td colspan="16" class="loading">Нет данных</td></tr>`;return;}
+  if(!rows.length){tb.innerHTML=`<tr><td colspan="17" class="loading">Нет данных</td></tr>`;return;}
   rows.forEach(([m,d], mi)=>{
     const cls=rowCls(d.turn,d.nr);
     const [zc,zl,zt]=zatStyle(d.zat);
@@ -972,13 +1041,13 @@ function renderModels(q){
       <td class="nb">${d.sup!==null?d.sup+" дн"+(d.sup>0?"<div style='font-size:9px;opacity:.55;margin-top:2px'>до "+new Date(Date.now()+d.sup*86400000).toLocaleDateString("ru-RU",{day:"2-digit",month:"2-digit",year:"2-digit"})+"</div>":""):"—"}</td>
       <td><div class="zbar"><div class="zfill" style="width:${Math.min(d.zat||0,100)}%;background:${zc}"></div><div class="ztxt" style="color:${zt}">${zl}</div></div></td>
       <td class="nb"><span style="font-size:11px;font-weight:600">${d.defq}</span></td>
-      <td></td><td></td><td></td>`;
+      <td></td><td></td><td></td><td></td>`;
     tb.appendChild(tr);
 
     const dtr=document.createElement("tr");
     dtr.className="dr"; dtr.style.display="none";
     const dtd=document.createElement("td");
-    dtd.colSpan=16;
+    dtd.colSpan=17;
     dtd.innerHTML=`<div class="dp">
       <div class="cc">
         <div class="ctitle">Оборачиваемость цветов модели: 14-дневное скользящее среднее (₽/день)</div>
@@ -1025,6 +1094,7 @@ function renderModels(q){
         <td class="nb"><span style="font-size:11px;font-weight:600">${md.defq}</span></td>
         <td>${realDisc(md.ap,b)}</td>
         <td>${discInput(b)}</td>
+        <td>${saleInput(b)}</td>
         <td><button class="arch-btn" data-base="${esc(b)}">в архив</button></td>`;
       tb.appendChild(str);
     }
@@ -1058,14 +1128,14 @@ function renderArchive() {
     .filter(([b])=>hiddenItems.has(b)&&getCat(b)&&(qa?mw(b,qa):true))
     .sort((a,b)=>(b[1].turn||0)-(a[1].turn||0));
   document.getElementById("acnt").textContent=items.length?("· "+items.length+" позиций"):"";
-  if(!items.length){atb.innerHTML=`<tr><td colspan="16" class="loading">Архив пуст</td></tr>`;return;}
+  if(!items.length){atb.innerHTML=`<tr><td colspan="17" class="loading">Архив пуст</td></tr>`;return;}
   for(const [base,d] of items) {
     const cls=rowCls(d.turn,d.nr);
     const [zc,zl,zt]=zatStyle(d.zat);
     const tr=document.createElement("tr");
     tr.className=`pr ${cls}`;
     tr.innerHTML=`
-      <td><span class="pname">${esc(base)}</span></td>
+      <td><span class="pname" title="${esc(base)}">${esc(base)}</span></td>
       <td class="nb">${fmt(d.dis)}</td>
       <td class="nb">${priceCell(base,d.ap)}</td>
       <td class="nb nbig">${fmt(d.turn)}${oldMark(d)}</td>
@@ -1079,7 +1149,7 @@ function renderArchive() {
       <td><div class="zbar"><div class="zfill" style="width:${Math.min(d.zat||0,100)}%;background:${zc}"></div><div class="ztxt" style="color:${zt}">${zl}</div></div></td>
       <td class="nb"><span style="font-size:11px;font-weight:600">${d.defq}</span></td>
       <td>${realDisc(d.ap,base)}</td>
-      <td></td>
+      <td></td><td></td>
       <td><button class="unarch-btn" data-base="${esc(base)}">вернуть</button></td>`;
     atb.appendChild(tr);
   }
@@ -1217,14 +1287,15 @@ document.addEventListener("input",(e)=>{
 });
 
 async function init(){
-  document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Загружаю остатки...</td></tr>`;
+  document.getElementById("tb").innerHTML=`<tr><td colspan="17" class="loading">Загружаю остатки...</td></tr>`;
   await loadHidden();
-  await Promise.all([loadStock(), loadDiscounts(), loadRetail()]);
-  document.getElementById("tb").innerHTML=`<tr><td colspan="16" class="loading">Считаю метрики...</td></tr>`;
+  await Promise.all([loadStock(), loadDiscounts(), loadSale(), loadRetail()]);
+  document.getElementById("tb").innerHTML=`<tr><td colspan="17" class="loading">Считаю метрики...</td></tr>`;
   compute();
   buildTabs();
   render();
   renderArchive();
+  saleCount();
 }
 init();
 </script>
