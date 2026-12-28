@@ -155,7 +155,7 @@ def test_turnover_window_grid_and_aligned_numerator():
 
         with open(main.TURNOVER_JSON_PATH, encoding="utf-8") as f:
             turnover = json.load(f)
-        assert turnover["dwv"] == 6, turnover.get("dwv")
+        assert turnover["dwv"] == 7, turnover.get("dwv")
         assert turnover.get("window_days") == main.TURNOVER_WINDOW_DAYS
         sk = turnover["skus"]["Тестовая куртка"]
         # dis: только окно, только даты с остатком >=3, одна дата = один день.
@@ -426,7 +426,7 @@ def test_chart_bucketed_by_grid_interval():
         c.close()
         with open(main.TURNOVER_JSON_PATH, encoding="utf-8") as f:
             t = json.load(f)
-        assert t["dwv"] == 6, t.get("dwv")
+        assert t["dwv"] == 7, t.get("dwv")
         chart = t["skus"]["Тестовая куртка"]["chart"]
         # 01..07 -> 700, 08..14 -> 700, 15 -> 100 (интервал до 16 = 1 день),
         # 16,17,18,19 -> по 100; продажа 20.01 (после последнего снапшота) не учтена

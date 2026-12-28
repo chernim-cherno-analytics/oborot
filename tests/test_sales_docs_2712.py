@@ -213,12 +213,12 @@ def test_yandex_and_history_backfill():
 
 
 def test_turnover_formula():
-    """Оборачиваемость: выручка дней «в стоке» / число этих дней, dwv 6."""
+    """Оборачиваемость: выручка дней «в стоке» / число этих дней, dwv 7."""
     with Env() as e:
         e.seed()
         c = main.get_db(); main.rebuild_analytics_json(c); c.close()
         t = json.load(open(main.TURNOVER_JSON_PATH))
-        assert t["dwv"] == 6 and t["skus"]["Рубашка"]["dis"] == 59 and t["skus"]["Рубашка"]["nris"] == 5900
+        assert t["dwv"] == 7 and t["skus"]["Рубашка"]["dis"] == 59 and t["skus"]["Рубашка"]["nris"] == 5900
 
 
 def test_season_uses_in_stock_revenue_only():
@@ -278,6 +278,23 @@ def test_year_window_and_long_absent():
         assert p["old"] == 1 and p["dis"] == 110 and p["nris"] == 105 * 700, p["dis"]
         assert t["skus"]["Плащ (M)"]["dis"] == 110, "размер в том же окне, что и вещь"
         assert "old" not in n and n["dis"] == n["dis2"] == 6
+
+
+def test_thin_season_uses_two_years():
+    with Env() as e:
+        s0 = {12: "winter", 1: "winter", 2: "winter", 3: "spring", 4: "spring", 5: "spring",
+              6: "summer", 7: "summer", 8: "summer"}
+        sea = lambda n: s0.get(int(D(n)[5:7]), "autumn")
+        cur = sea(200)
+        # в сезоне cur за последний год только 2 дня в наличии, год назад весь сезон
+        thin = [n for n in range(0, 365) if sea(n) == cur]
+        days = [n for n in range(0, 700) if n not in thin[2:]]
+        t = _build(e, [(D(n), "Плащ", 5 if n in days else 0) for n in range(0, 700)],
+                   [(D(n), "Плащ", 1, 100, "sale") for n in days] + [(D(thin[0]), "Плащ", 9, 9000, "return")])
+        s = t["skus"]["Плащ"]
+        assert s["sea2"] == [cur] and s["sea_days"][cur] > 80, s["sea_days"]
+        assert abs(s["sea"][cur] / s["sea_days"][cur] - 100) < 110, "возврат размазан на целый сезон"
+        assert all(s["sea"][k] == 100 * s["sea_days"][k] for k in s["sea"] if k != cur)
 
 
 def test_yoy_same_days_in_stock_only():
